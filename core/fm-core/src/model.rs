@@ -143,6 +143,12 @@ impl DirectoryModel {
         self.rebuild_view();
     }
 
+    /// 只记下过滤词，不重建视图（调用方已经算好视图再调 [`Self::install_view`]）。
+    pub fn set_filter_text(&mut self, text: &str) {
+        self.filter = text.to_string();
+        self.filter_lower = text.to_lowercase();
+    }
+
     /// 设置过滤词（大小写不敏感的子串匹配）。空串表示不过滤。
     pub fn set_filter(&mut self, text: &str) {
         if self.filter == text {
@@ -182,6 +188,30 @@ impl DirectoryModel {
         self.view.iter().position(|&i| i == entry_index)
     }
 
+    /// 一次查出多个路径当前所在的行号（不在视图中的位置给 `None`）。
+    ///
+    /// 界面恢复选中时用：逐行 `row()` 遍历整个目录在 10 万行时很慢，
+    /// 这里一次建索引再查，复杂度 O(n + m)。
+    pub fn indices_of_paths(&self, paths: &[std::path::PathBuf]) -> Vec<Option<u32>> {
+        let mut index: std::collections::HashMap<&std::path::Path, u32> =
+            std::collections::HashMap::with_capacity(self.view.len());
+        for (view_index, &entry_index) in self.view.iter().enumerate() {
+            index.insert(self.entries[entry_index].path.as_path(), view_index as u32);
+        }
+        paths
+            .iter()
+            .map(|path| index.get(path.as_path()).copied())
+            .collect()
+    }
+
+    /// 视图里所有路径（按视图顺序），用于和界面行号对照。
+    pub fn view_paths(&self) -> Vec<std::path::PathBuf> {
+        self.view
+            .iter()
+            .map(|&i| self.entries[i].path.clone())
+            .collect()
+    }
+
     /// 实时更新：按变化路径增量刷新。
     ///
     /// 只重读传入的路径（新增、删除、修改都在其中），然后重建排序视图，
@@ -190,22 +220,37 @@ impl DirectoryModel {
     /// 返回的下标都是**各自视图坐标系**下的：`removed` 用旧视图，
     /// `inserted`/`updated` 用新视图。
     pub fn apply_path_changes(&mut self, changed: &[std::path::PathBuf]) -> RowChanges {
+        // 先在锁外把每个路径的当前状态读出来（lstat 是磁盘访问，持锁做会
+        // 让界面取页时卡住），再进锁内只做内存合并。
+        let stats: Vec<(std::path::PathBuf, Option<FileEntry>)> = changed
+            .iter()
+            .map(|path| (path.clone(), crate::listing::entry_from_path(path)))
+            .collect();
+        self.apply_prepared_changes(&stats)
+    }
+
+    /// 与 [`Self::apply_path_changes`] 相同，但条目信息已由调用方在锁外读好。
+    ///
+    /// 这样持锁期间只做内存操作，界面线程取页不会被 lstat 挡住。
+    pub fn apply_prepared_changes(
+        &mut self,
+        stats: &[(std::path::PathBuf, Option<FileEntry>)],
+    ) -> RowChanges {
         let old_paths: Vec<std::path::PathBuf> =
             self.view.iter().map(|&i| self.entries[i].path.clone()).collect();
 
-        let mut dirty: std::collections::HashSet<std::path::PathBuf> =
-            changed.iter().cloned().collect();
+        let mut dirty: std::collections::HashMap<std::path::PathBuf, Option<FileEntry>> =
+            stats.iter().cloned().collect();
         let mut updated_paths: std::collections::HashSet<std::path::PathBuf> =
             std::collections::HashSet::new();
 
         // 1. 先就地更新仍存在且信息有变化的条目。
         for index in 0..self.entries.len() {
             let path = self.entries[index].path.clone();
-            if !dirty.contains(&path) {
+            let Some(fresh) = dirty.remove(&path) else {
                 continue;
-            }
-            dirty.remove(&path);
-            match crate::listing::entry_from_path(&path) {
+            };
+            match fresh {
                 Some(fresh) => {
                     if fresh != self.entries[index] {
                         self.keys[index] = SortKey::new(&fresh.name);
@@ -252,8 +297,8 @@ impl DirectoryModel {
         // 3. 剩下的脏路径都是新增项。
         let mut added_paths: std::collections::HashSet<std::path::PathBuf> =
             std::collections::HashSet::new();
-        for path in dirty {
-            if let Some(entry) = crate::listing::entry_from_path(&path) {
+        for (path, entry) in dirty {
+            if let Some(entry) = entry {
                 self.keys.push(SortKey::new(&entry.name));
                 added_paths.insert(path.clone());
                 self.entries.push(entry);
@@ -294,14 +339,17 @@ impl DirectoryModel {
         }
     }
 
-    fn rebuild_view(&mut self) {
-        let filter_lower = self.filter_lower.clone();
+    /// 按给定参数算出一个新视图（只读，不修改 self）。
+    ///
+    /// 界面排序时先用读锁算好，再短暂拿写锁替换，读页不会被挡住。
+    pub fn compute_view(&self, column: SortColumn, ascending: bool, filter: &str) -> Vec<usize> {
+        let filter_lower = filter.to_lowercase();
         let show_hidden = self.show_hidden;
         let parallel = self.entries.len() >= PARALLEL_THRESHOLD;
         // 隐藏文件过滤与名字过滤合成一个判断，避免两次遍历。
         let keep = |entry: &FileEntry| {
             (show_hidden || !entry.is_hidden)
-                && (filter_lower.is_empty() || entry.name.to_lowercase().contains(&filter_lower))
+                && (filter_lower.is_empty() || entry.name_lower.contains(&filter_lower))
         };
         let mut view: Vec<usize> = if filter_lower.is_empty() && show_hidden {
             (0..self.entries.len()).collect()
@@ -316,7 +364,6 @@ impl DirectoryModel {
                 .collect()
         };
 
-        let column = self.sort_column;
         let keys = &self.keys;
         let entries = &self.entries;
 
@@ -378,9 +425,21 @@ impl DirectoryModel {
             }
         }
 
-        if !self.ascending {
+        if !ascending {
             view.reverse();
         }
+        view
+    }
+
+    /// 用算好的视图替换当前视图（短暂写锁）。
+    pub fn install_view(&mut self, view: Vec<usize>, column: SortColumn, ascending: bool) {
+        self.sort_column = column;
+        self.ascending = ascending;
+        self.view = view;
+    }
+
+    fn rebuild_view(&mut self) {
+        let view = self.compute_view(self.sort_column, self.ascending, &self.filter.clone());
         self.view = view;
     }
 }
@@ -398,6 +457,7 @@ mod tests {
 
     fn entry(name: &str, kind: EntryKind, size: Option<u64>, modified_ms: i64) -> FileEntry {
         FileEntry {
+            name_lower: name.to_lowercase(),
             name: name.to_string(),
             path: PathBuf::from("/tmp").join(name),
             kind,

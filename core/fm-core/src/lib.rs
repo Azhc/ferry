@@ -18,7 +18,8 @@ pub use entry::{EntryKind, FileEntry, ListError};
 pub use index::{build_index, FileIndex, IndexEntry};
 pub use listing::{
     entry_from_path, list_dir, list_dir_all, list_dir_all_fallback, list_dir_fallback,
-    list_dir_fallback_streaming, list_dir_streaming, list_dir_with_batch_size, DEFAULT_BATCH_SIZE,
+    list_dir_fallback_streaming, list_dir_streaming, list_dir_with_batch_size, paths_still_valid,
+    DEFAULT_BATCH_SIZE,
 };
 pub use model::{DirectoryModel, RowChanges, SortColumn};
 pub use permission::has_full_disk_access;

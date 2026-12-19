@@ -22,6 +22,8 @@ pub const MERGE_WINDOW: Duration = Duration::from_millis(100);
 pub enum WatchEvent {
     /// 目录内这些路径发生了变化（新增 / 删除 / 修改，调用方自己 stat 判定）。
     Paths(Vec<PathBuf>),
+    /// 变化范围无法确定（监听出错、事件被丢弃等），调用方应整目录重读。
+    Rescan,
     /// 被监听的目录本身被删除或改名，界面应跳到上一级。
     DirectoryGone,
 }
@@ -68,7 +70,9 @@ pub fn watch_directory_with_window(
     window: Duration,
     mut on_event: impl FnMut(WatchEvent) + Send + 'static,
 ) -> Result<DirectoryWatcher, ListError> {
-    let dir = dir.to_path_buf();
+    // FSEvents 给的是真实路径（/tmp 实际是 /private/tmp），
+    // 不规范化的话 `path.parent() == Some(dir)` 永远不成立。
+    let dir = std::fs::canonicalize(dir).map_err(ListError::from)?;
     let meta = std::fs::symlink_metadata(&dir).map_err(ListError::from)?;
     if !meta.is_dir() {
         return Err(ListError::NotADirectory);
@@ -110,6 +114,7 @@ fn run_merge_loop(
     on_event: &mut impl FnMut(WatchEvent),
 ) {
     let mut pending: HashSet<PathBuf> = HashSet::new();
+    let mut needs_rescan = false;
 
     loop {
         if !stop_rx.try_recv().is_err() {
@@ -121,7 +126,7 @@ fn run_merge_loop(
             Err(RecvTimeoutError::Timeout) => continue,
             Err(RecvTimeoutError::Disconnected) => return,
         };
-        collect_event(dir, first, &mut pending);
+        collect_event(dir, first, &mut pending, &mut needs_rescan);
 
         // 合并窗口：把这段时间内到达的事件都并进来。
         let deadline = std::time::Instant::now() + window;
@@ -131,7 +136,7 @@ fn run_merge_loop(
                 break;
             }
             match raw_rx.recv_timeout(remaining) {
-                Ok(res) => collect_event(dir, res, &mut pending),
+                Ok(res) => collect_event(dir, res, &mut pending, &mut needs_rescan),
                 Err(RecvTimeoutError::Timeout) => break,
                 Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -153,6 +158,13 @@ fn run_merge_loop(
             return;
         }
 
+        if needs_rescan {
+            needs_rescan = false;
+            pending.clear();
+            on_event(WatchEvent::Rescan);
+            continue;
+        }
+
         if pending.is_empty() {
             continue;
         }
@@ -168,12 +180,19 @@ fn collect_event(
     dir: &Path,
     res: notify::Result<notify::Event>,
     pending: &mut HashSet<PathBuf>,
+    needs_rescan: &mut bool,
 ) {
     let Ok(event) = res else {
-        // 监听出错（例如目录被删除）：标记一次目录检查，交给主循环判定。
-        pending.insert(dir.to_path_buf());
+        // 监听出错（例如事件队列溢出）：范围不明，让调用方整目录重读。
+        // 注意不能把 dir 自己塞进 pending —— 那会被当成一个子项插进列表。
+        *needs_rescan = true;
         return;
     };
+    // 事件可能带「需要重新扫描」的标记（部分后端用它表示批量变化）。
+    if event.need_rescan() {
+        *needs_rescan = true;
+        return;
+    }
     for path in event.paths {
         if path == dir {
             // 目录自身的属性变化：不当作子项变化，忽略。
@@ -199,6 +218,7 @@ mod tests {
         while Instant::now() < deadline {
             match rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(WatchEvent::Paths(paths)) => return Some(paths),
+                Ok(WatchEvent::Rescan) => continue,
                 Ok(WatchEvent::DirectoryGone) => return None,
                 Err(_) => continue,
             }
@@ -251,6 +271,7 @@ mod tests {
                     batches += 1;
                     seen.extend(paths);
                 }
+                Ok(WatchEvent::Rescan) => continue,
                 Ok(WatchEvent::DirectoryGone) => break,
                 Err(_) => continue,
             }
@@ -281,6 +302,34 @@ mod tests {
         );
     }
 
+
+    /// 用符号链接路径监听时也要能收到子项变化（/tmp 实际是 /private/tmp）。
+    #[test]
+    fn works_through_symlinked_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        let (tx, rx) = channel();
+        // 用符号链接路径去监听。
+        let _watcher = watch_directory(&link, move |event| {
+            let _ = tx.send(event);
+        })
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+
+        // 通过真实路径写文件，事件里的路径是真实路径。
+        std::fs::write(real.join("through-link.txt"), b"x").unwrap();
+
+        let paths = wait_for_paths(&rx, Duration::from_secs(5)).expect("应收到变化路径");
+        assert!(
+            paths.iter().any(|p| p.file_name().unwrap() == "through-link.txt"),
+            "符号链接路径监听应能收到事件：{paths:?}"
+        );
+    }
+
     #[test]
     fn reports_directory_gone() {
         let tmp = tempfile::tempdir().unwrap();
@@ -303,7 +352,7 @@ mod tests {
                     gone = true;
                     break;
                 }
-                Ok(WatchEvent::Paths(_)) => continue,
+                Ok(WatchEvent::Paths(_)) | Ok(WatchEvent::Rescan) => continue,
                 Err(_) => continue,
             }
         }

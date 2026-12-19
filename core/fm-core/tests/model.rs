@@ -6,6 +6,7 @@ use fm_core::{list_dir_all_fallback, DirectoryModel, EntryKind, FileEntry, SortC
 
 fn entry(name: &str, kind: EntryKind, size: Option<u64>, modified_ms: i64) -> FileEntry {
     FileEntry {
+        name_lower: name.to_lowercase(),
         name: name.to_string(),
         path: PathBuf::from("/tmp").join(name),
         kind,
@@ -230,4 +231,50 @@ fn show_hidden_combines_with_filter() {
 
     m.set_show_hidden(true);
     assert_eq!(names(&m), vec![".alpha-hidden", "alpha.txt"]);
+}
+
+#[test]
+fn indices_of_paths_returns_view_positions() {
+    let m = DirectoryModel::new(vec![
+        entry("b.txt", EntryKind::File, Some(1), 0),
+        entry("a.txt", EntryKind::File, Some(2), 0),
+        entry("c.txt", EntryKind::File, Some(3), 0),
+    ]);
+    // 按名称排序后是 a.txt(0) b.txt(1) c.txt(2)。
+    let paths: Vec<PathBuf> = ["c.txt", "a.txt", "nope.txt"]
+        .iter()
+        .map(|n| PathBuf::from("/tmp").join(n))
+        .collect();
+    let result = m.indices_of_paths(&paths);
+    assert_eq!(result, vec![Some(2), Some(0), None]);
+}
+
+#[test]
+fn indices_of_paths_skips_hidden_and_filtered() {
+    let mut m = DirectoryModel::new(vec![
+        entry("keep.txt", EntryKind::File, Some(1), 0),
+        entry(".hidden.txt", EntryKind::File, Some(2), 0),
+        entry("other.log", EntryKind::File, Some(3), 0),
+    ]);
+    m.set_filter("keep");
+    let paths: Vec<PathBuf> = [".hidden.txt", "keep.txt", "other.log"]
+        .iter()
+        .map(|n| PathBuf::from("/tmp").join(n))
+        .collect();
+    // 过滤后只有 keep.txt 在视图里。
+    assert_eq!(m.indices_of_paths(&paths), vec![None, Some(0), None]);
+}
+
+#[test]
+fn view_paths_matches_view_order() {
+    let m = DirectoryModel::new(vec![
+        entry("z.txt", EntryKind::File, Some(1), 0),
+        entry("a.txt", EntryKind::File, Some(2), 0),
+    ]);
+    let names: Vec<String> = m
+        .view_paths()
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, vec!["a.txt", "z.txt"]);
 }
