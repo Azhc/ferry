@@ -278,3 +278,31 @@ fn view_paths_matches_view_order() {
         .collect();
     assert_eq!(names, vec!["a.txt", "z.txt"]);
 }
+
+/// 第二批：后台排序算 view 的期间，实时更新删掉了条目 →
+/// 旧 view 的下标可能越界，install_view 必须发现并重算，不能 panic。
+#[test]
+fn installing_stale_view_after_deletions_does_not_panic() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for i in 0..10 {
+        std::fs::write(root.join(format!("f{i:02}.txt")), b"x").unwrap();
+    }
+    let mut model = DirectoryModel::new(list_dir_all_fallback(root).unwrap());
+    let (stale_view, stale_generation) = model.compute_view(SortColumn::Name, true, "");
+
+    // 排序还算完，实时更新删了 5 个文件
+    let removed: Vec<PathBuf> = (0..5).map(|i| root.join(format!("f{i:02}.txt"))).collect();
+    for p in &removed {
+        std::fs::remove_file(p).unwrap();
+    }
+    model.apply_path_changes(&removed);
+    assert_eq!(model.len(), 5);
+
+    // 拿旧视图去安装：条目已删，旧下标越界 → 必须发现并重算，不能 panic
+    model.install_view(stale_view, SortColumn::Size, false, stale_generation);
+    let rows = model.rows(0, 100);
+    assert_eq!(rows.len(), 5);
+    // 重算后仍按新排序（Size 降序；等大按名称降序）
+    assert_eq!(rows[0].name, "f09.txt");
+}

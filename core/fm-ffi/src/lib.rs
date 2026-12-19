@@ -119,6 +119,8 @@ pub trait DirectoryObserver: Send + Sync {
     );
     /// 变化范围无法确定（监听出错或事件被丢弃），界面应整表重读。
     fn on_rescan(&self, total: u64, version: u64);
+    /// 排序 / 过滤在后台算完并已装进模型：界面应整表重读（带 version）。
+    fn on_view_changed(&self, total: u64, version: u64);
     /// 当前目录本身被删除或改名，界面应跳到上一级。
     fn on_directory_gone(&self);
 }
@@ -126,7 +128,8 @@ pub trait DirectoryObserver: Send + Sync {
 /// 一个打开的目录。内部用读写锁保护模型。
 #[derive(uniffi::Object)]
 pub struct DirectoryHandle {
-    inner: RwLock<DirectoryModel>,
+    /// 用 Arc 包住，排序线程（后台）与读目录 / 监听线程共享同一个模型。
+    inner: std::sync::Arc<RwLock<DirectoryModel>>,
     path: String,
     cancelled: AtomicBool,
     /// 停止监听的开关，`cancel()` 时一起置位。
@@ -136,19 +139,22 @@ pub struct DirectoryHandle {
     /// 用于测试与诊断：累计读到的批次数。
     batch_count: std::sync::atomic::AtomicU64,
     /// 模型版本号：每次内容变化 +1，界面用来丢弃过期回调。
-    version: std::sync::atomic::AtomicU64,
+    version: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// 排序 / 过滤完成时回调界面（由 `open_directory` 注入）。
+    observer: std::sync::Mutex<Option<Arc<dyn DirectoryObserver>>>,
 }
 
 impl DirectoryHandle {
     fn new(path: String, model: DirectoryModel) -> Self {
         DirectoryHandle {
-            inner: RwLock::new(model),
+            inner: std::sync::Arc::new(RwLock::new(model)),
             path,
             cancelled: AtomicBool::new(false),
             watch_stop: std::sync::atomic::AtomicBool::new(false),
             watcher: std::sync::Mutex::new(None),
             batch_count: std::sync::atomic::AtomicU64::new(0),
-            version: std::sync::atomic::AtomicU64::new(0),
+            version: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            observer: std::sync::Mutex::new(None),
         }
     }
 
@@ -216,20 +222,31 @@ impl DirectoryHandle {
             .collect()
     }
 
-    /// 排序：先用读锁算好新视图，再短暂拿写锁替换。
+    /// 排序：算视图与装入模型都放到后台线程，算完回调界面（带 version）。
     ///
-    /// 10 万行排序要十几毫秒，全程持写锁会让界面取页卡住；
-    /// 这里只有最后替换那一下持锁。
+    /// 10 万行排序要十几毫秒：不给主线程、也不长期持写锁。
     pub fn sort(&self, column: FfiSortColumn, ascending: bool) {
         let column: fm_core::SortColumn = column.into();
-        let view = {
-            let Ok(model) = self.inner.read() else { return };
-            model.compute_view(column, ascending, model.filter())
-        };
-        if let Ok(mut model) = self.inner.write() {
-            model.install_view(view, column, ascending);
-        }
-        self.bump_version();
+        let inner = std::sync::Arc::clone(&self.inner);
+        let version = std::sync::Arc::clone(&self.version);
+        let observer = self.observer.lock().ok().and_then(|slot| slot.clone());
+        let _ = std::thread::Builder::new()
+            .name("fm-sort".to_string())
+            .spawn(move || {
+                let (view, generation) = {
+                    let Ok(model) = inner.read() else { return };
+                    model.compute_view(column, ascending, model.filter())
+                };
+                let total = {
+                    let Ok(mut model) = inner.write() else { return };
+                    model.install_view(view, column, ascending, generation);
+                    model.len() as u64
+                };
+                let v = version.fetch_add(1, Ordering::SeqCst) + 1;
+                if let Some(observer) = observer {
+                    observer.on_view_changed(total, v);
+                }
+            });
     }
 
     /// 是否显示隐藏文件。
@@ -240,18 +257,31 @@ impl DirectoryHandle {
         self.bump_version();
     }
 
-    /// 设置过滤词：同样先算后换，减少持写锁时间。
+    /// 设置过滤词：同样在后台线程算完再装，回调界面（带 version）。
     pub fn set_filter(&self, text: String) {
-        let (view, column, ascending) = {
-            let Ok(model) = self.inner.read() else { return };
-            let view = model.compute_view(model.sort_column(), model.ascending(), &text);
-            (view, model.sort_column(), model.ascending())
-        };
-        if let Ok(mut model) = self.inner.write() {
-            model.set_filter_text(&text);
-            model.install_view(view, column, ascending);
-        }
-        self.bump_version();
+        let inner = std::sync::Arc::clone(&self.inner);
+        let version = std::sync::Arc::clone(&self.version);
+        let observer = self.observer.lock().ok().and_then(|slot| slot.clone());
+        let _ = std::thread::Builder::new()
+            .name("fm-filter".to_string())
+            .spawn(move || {
+                let (view, column, ascending, generation) = {
+                    let Ok(model) = inner.read() else { return };
+                    let (view, generation) =
+                        model.compute_view(model.sort_column(), model.ascending(), &text);
+                    (view, model.sort_column(), model.ascending(), generation)
+                };
+                let total = {
+                    let Ok(mut model) = inner.write() else { return };
+                    model.set_filter_text(&text);
+                    model.install_view(view, column, ascending, generation);
+                    model.len() as u64
+                };
+                let v = version.fetch_add(1, Ordering::SeqCst) + 1;
+                if let Some(observer) = observer {
+                    observer.on_view_changed(total, v);
+                }
+            });
     }
 
     /// 取消正在进行的读取（后台线程会在下一批检查），并停止实时监听。
@@ -753,6 +783,10 @@ pub fn open_directory(path: String, observer: Arc<dyn DirectoryObserver>) -> Arc
         path.clone(),
         DirectoryModel::new(Vec::new()),
     ));
+    // 排序 / 过滤完成后要回调界面。
+    if let Ok(mut slot) = handle.observer.lock() {
+        *slot = Some(Arc::clone(&observer));
+    }
     let bg = Arc::clone(&handle);
     let dir_path = std::path::PathBuf::from(&path);
 
@@ -1022,6 +1056,7 @@ mod tests {
         last_total: AtomicU64,
         last_version: AtomicU64,
         rescans: AtomicU64,
+        view_changes: AtomicU64,
     }
 
     impl DirectoryObserver for Recorder {
@@ -1051,6 +1086,11 @@ mod tests {
         }
         fn on_rescan(&self, total: u64, version: u64) {
             self.rescans.fetch_add(1, Ordering::SeqCst);
+            self.last_version.store(version, Ordering::SeqCst);
+            self.last_total.store(total, Ordering::SeqCst);
+        }
+        fn on_view_changed(&self, total: u64, version: u64) {
+            self.view_changes.fetch_add(1, Ordering::SeqCst);
             self.last_version.store(version, Ordering::SeqCst);
             self.last_total.store(total, Ordering::SeqCst);
         }
@@ -1387,13 +1427,27 @@ mod tests {
         assert_eq!(page.len(), 10);
         assert_eq!(page[0].name, "f00.txt");
 
+        // 排序在后台线程算，算完回调 on_view_changed（带 version）。
         handle.sort(FfiSortColumn::Name, false);
+        assert!(
+            wait_until(|| rec.view_changes.load(Ordering::SeqCst) >= 1),
+            "等不到 sort 完成回调"
+        );
         let desc = handle.rows(0, 3);
         assert_eq!(desc[0].name, "f29.txt");
 
         handle.set_filter("f1".to_string());
+        assert!(
+            wait_until(|| rec.view_changes.load(Ordering::SeqCst) >= 2),
+            "等不到 set_filter 完成回调"
+        );
         assert_eq!(handle.len(), 10); // f10..f19
+
         handle.set_filter(String::new());
+        assert!(
+            wait_until(|| rec.view_changes.load(Ordering::SeqCst) >= 3),
+            "等不到第二次 set_filter 完成回调"
+        );
         assert_eq!(handle.len(), 30);
     }
 

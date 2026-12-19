@@ -57,6 +57,11 @@ pub struct DirectoryModel {
     filter_lower: String,
     /// 是否显示隐藏文件（点开头的名字、带 hidden 标志的）。默认不显示，与 Finder 一致。
     show_hidden: bool,
+    /// 条目列表的代号：每增删条目 +1。
+    ///
+    /// 排序 / 过滤在锁外算好视图再拿写锁装回；如果这期间实时更新增删过条目，
+    /// 旧视图的下标可能越界，`install_view` 靠这个代号发现不一致并重算。
+    entries_generation: u64,
 }
 
 impl DirectoryModel {
@@ -72,6 +77,7 @@ impl DirectoryModel {
             filter: String::new(),
             filter_lower: String::new(),
             show_hidden: false,
+            entries_generation: 0,
         };
         model.rebuild_view();
         model
@@ -79,12 +85,16 @@ impl DirectoryModel {
 
     /// 追加一批条目（流式读取时用），不重建视图，调用方在结束时调用 `finish_loading`。
     pub fn append(&mut self, batch: Vec<FileEntry>) {
+        if batch.is_empty() {
+            return;
+        }
         self.entries.reserve(batch.len());
         self.keys.reserve(batch.len());
         for e in batch {
             self.keys.push(SortKey::new(&e.name));
             self.entries.push(e);
         }
+        self.entries_generation += 1;
     }
 
     /// 读完后调用：重建排序过滤视图。
@@ -305,7 +315,10 @@ impl DirectoryModel {
             }
         }
 
-        // 4. 重建视图，然后按路径对比新旧视图。
+        // 4. 条目有增删时条目代号 +1（旧视图下标作废），再重建视图。
+        if !drop.is_empty() || !added_paths.is_empty() {
+            self.entries_generation += 1;
+        }
         self.rebuild_view();
         let old_set: std::collections::HashSet<&std::path::PathBuf> = old_paths.iter().collect();
 
@@ -339,10 +352,21 @@ impl DirectoryModel {
         }
     }
 
+    /// 条目列表的代号（增删条目时 +1），供 `compute_view` / `install_view` 配对校验。
+    pub fn entries_generation(&self) -> u64 {
+        self.entries_generation
+    }
+
     /// 按给定参数算出一个新视图（只读，不修改 self）。
     ///
-    /// 界面排序时先用读锁算好，再短暂拿写锁替换，读页不会被挡住。
-    pub fn compute_view(&self, column: SortColumn, ascending: bool, filter: &str) -> Vec<usize> {
+    /// 返回 `(view, entries_generation)`：拿写锁安装时把代号原样传回
+    /// [`Self::install_view`]，它会在条目变过时重算，避免下标越界。
+    pub fn compute_view(
+        &self,
+        column: SortColumn,
+        ascending: bool,
+        filter: &str,
+    ) -> (Vec<usize>, u64) {
         let filter_lower = filter.to_lowercase();
         let show_hidden = self.show_hidden;
         let parallel = self.entries.len() >= PARALLEL_THRESHOLD;
@@ -428,18 +452,32 @@ impl DirectoryModel {
         if !ascending {
             view.reverse();
         }
-        view
+        (view, self.entries_generation)
     }
 
     /// 用算好的视图替换当前视图（短暂写锁）。
-    pub fn install_view(&mut self, view: Vec<usize>, column: SortColumn, ascending: bool) {
+    ///
+    /// `generation` 是 [`Self::compute_view`] 返回时的条目代号。
+    /// 算视图期间如果条目被实时更新增删过，旧视图的下标可能越界：
+    /// 这时在写锁里按当前条目重算，保证 `rows()` 永远不 panic。
+    pub fn install_view(
+        &mut self,
+        view: Vec<usize>,
+        column: SortColumn,
+        ascending: bool,
+        generation: u64,
+    ) {
         self.sort_column = column;
         self.ascending = ascending;
-        self.view = view;
+        if generation == self.entries_generation {
+            self.view = view;
+        } else {
+            self.rebuild_view();
+        }
     }
 
     fn rebuild_view(&mut self) {
-        let view = self.compute_view(self.sort_column, self.ascending, &self.filter.clone());
+        let (view, _) = self.compute_view(self.sort_column, self.ascending, &self.filter.clone());
         self.view = view;
     }
 }
