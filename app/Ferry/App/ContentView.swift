@@ -282,13 +282,25 @@ struct TabContentView: View {
         }
         .sheet(item: $batchCoordinator.request) { request in
             BatchRenameSheet(names: request.names, directory: request.directory) { pairs in
-                for (oldName, newName) in pairs {
-                    let path = (request.directory as NSString).appendingPathComponent(oldName)
-                    operations.rename(path, to: newName)
+                // 两阶段改名：先把每个源改成唯一的临时名，再把临时名改成最终名。
+                // 这样 a→b、b→a 这类互换也能成功（直接顺序改会在第二个撞上已存在的名）。
+                let tag = UUID().uuidString.prefix(8)
+                var staged: [(tempPath: String, finalPath: String)] = []
+                for (index, pair) in pairs.enumerated() {
+                    let (oldName, newName) = pair
+                    let dir = request.directory as NSString
+                    let oldPath = dir.appendingPathComponent(oldName)
+                    let tempPath = dir.appendingPathComponent(".ferry-batch-\(tag)-\(index)")
+                    operations.rename(oldPath, to: (tempPath as NSString).lastPathComponent)
+                    staged.append((tempPath, dir.appendingPathComponent(newName)))
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                    reloadAfterOperation()
+                for item in staged {
+                    operations.rename(
+                        item.tempPath,
+                        to: (item.finalPath as NSString).lastPathComponent
+                    )
                 }
+                // 不再延时整目录重开：靠 FSEvents 增量刷新。
             }
         }
         .alert("文件夹已不可用", isPresented: Binding(

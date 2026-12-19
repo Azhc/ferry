@@ -18,6 +18,9 @@ final class FolderSizeStore: ObservableObject {
     private var handle: FolderSizeHandle?
     private var observerBox: SizeObserverBox?
     private var watchedPath: String = ""
+    /// 当前批次的路径（`done` 只清本批的「计算中」，不误伤别的批次）。
+    private var batchPaths: Set<String> = []
+    private var batchToken = 0
 
     private init() {}
 
@@ -30,14 +33,22 @@ final class FolderSizeStore: ObservableObject {
     }
 
     /// 发起一批计算。已算过的路径直接跳过。
+    ///
+    /// 新请求会先取消上一批：旧的 `onSize` 回调靠批次号丢弃。
     func request(paths: [String]) {
+        // 先取消上一批（如果有），并把上一批没算完的「计算中」清掉。
+        cancel()
         let wanted = paths.filter { sizes[$0] == nil && !computing.contains($0) }
         guard !wanted.isEmpty else { return }
+
         computing.formUnion(wanted)
+        batchPaths = Set(wanted)
+        batchToken += 1
+        let token = batchToken
 
         let box = SizeObserverBox { [weak self] event in
             Task { @MainActor in
-                self?.receive(event)
+                self?.receive(event, token: token)
             }
         }
         observerBox = box
@@ -49,7 +60,9 @@ final class FolderSizeStore: ObservableObject {
         handle?.cancel()
         handle = nil
         observerBox = nil
-        computing.removeAll()
+        batchToken += 1
+        computing.subtract(batchPaths)
+        batchPaths.removeAll()
         // 让界面把「计算中…」改回「—」。
         revision += 1
     }
@@ -63,16 +76,22 @@ final class FolderSizeStore: ObservableObject {
         revision += 1
     }
 
-    private func receive(_ event: SizeEvent) {
+    private func receive(_ event: SizeEvent, token: Int) {
+        // 旧批次的迟到回调直接丢弃。
+        guard token == batchToken else { return }
         switch event {
         case let .size(path, bytes):
             sizes[path] = bytes
             computing.remove(path)
+            batchPaths.remove(path)
             revision += 1
         case .done:
             handle = nil
             observerBox = nil
-            computing.removeAll()
+            // 只清本批的「计算中」。
+            computing.subtract(batchPaths)
+            batchPaths.removeAll()
+            revision += 1
         }
     }
 }

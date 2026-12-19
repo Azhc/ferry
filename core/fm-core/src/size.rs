@@ -9,10 +9,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rayon::prelude::*;
 
+/// 文件所在卷（`st_dev`）。非 Unix 平台返回 0（不比较）。
+#[cfg(unix)]
+fn device_id(meta: &fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.dev()
+}
+
+#[cfg(not(unix))]
+fn device_id(_meta: &fs::Metadata) -> u64 {
+    0
+}
+
 /// 递归统计 `path` 的总字节数。
 ///
 /// - 符号链接不跟随，按 0 计；
 /// - 读不了的子目录跳过（按 0 计）；
+/// - 不进入其他卷（挂载点里的内容不计入，也不递归进去）；
 /// - `cancel` 被置位时尽快返回 `None`。
 pub fn dir_size(path: &Path, cancel: &AtomicBool) -> Option<u64> {
     if cancel.load(Ordering::Relaxed) {
@@ -22,7 +35,35 @@ pub fn dir_size(path: &Path, cancel: &AtomicBool) -> Option<u64> {
         Ok(meta) => meta,
         Err(_) => return Some(0),
     };
+    let root_dev = device_id(&meta);
+    dir_size_on_device(path, Some(&meta), root_dev, cancel)
+}
+
+fn dir_size_on_device(
+    path: &Path,
+    meta: Option<&fs::Metadata>,
+    root_dev: u64,
+    cancel: &AtomicBool,
+) -> Option<u64> {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    let owned;
+    let meta = match meta {
+        Some(m) => m,
+        None => {
+            owned = match fs::symlink_metadata(path) {
+                Ok(meta) => meta,
+                Err(_) => return Some(0),
+            };
+            &owned
+        }
+    };
     if meta.file_type().is_symlink() {
+        return Some(0);
+    }
+    // 不进入其他卷（挂载点）。
+    if device_id(meta) != root_dev {
         return Some(0);
     }
     if !meta.is_dir() {
@@ -37,13 +78,13 @@ pub fn dir_size(path: &Path, cancel: &AtomicBool) -> Option<u64> {
     if entries.len() < 8 {
         let mut total = 0u64;
         for entry in &entries {
-            total = total.saturating_add(dir_size(entry, cancel)?);
+            total = total.saturating_add(dir_size_on_device(entry, None, root_dev, cancel)?);
         }
         return Some(total);
     }
     entries
         .par_iter()
-        .map(|entry| dir_size(entry, cancel))
+        .map(|entry| dir_size_on_device(entry, None, root_dev, cancel))
         .reduce(
             || Some(0u64),
             |a, b| match (a, b) {

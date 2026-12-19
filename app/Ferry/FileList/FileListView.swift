@@ -1262,14 +1262,18 @@ struct FileListView: NSViewRepresentable {
         let destination = browser.currentPath
         let moving = forceMove || Clipboard.shared.isCut
         if moving {
-            operations.move(targets, to: destination)
+            // 等移动任务成功（Done）再清空剪贴板；失败或取消就保留，方便再粘贴一次。
+            operations.move(targets, to: destination) { outcome in
+                switch outcome {
+                case .done, .partiallyDone:
+                    // 部分完成（目标已就位、仅原位置残留）也算移动成功。
+                    Clipboard.shared.clear()
+                default:
+                    break
+                }
+            }
         } else {
             operations.copy(targets, to: destination)
-        }
-        // 移动成功后剪贴板就空了；复制则保留，可以继续粘贴到别处。
-        // 这里在发起时就清：Rust 侧失败时用户还能重新复制一次。
-        if moving {
-            Clipboard.shared.clear()
         }
     }
 
@@ -1307,25 +1311,49 @@ struct FileListView: NSViewRepresentable {
         }
     }
 
+    /// 移到废纸篓：扔后台线程做；失败的项目汇总弹一次提示，可选「永久删除」。
+    /// 成功的移除靠 FSEvents 驱动界面刷新，不再整目录重开。
     private func performTrash(_ paths: [String]) {
-        var moved: [TrashUndo.Entry] = []
-        for path in paths {
-            var resulting: NSURL?
-            do {
-                try FileManager.default.trashItem(
-                    at: URL(fileURLWithPath: path), resultingItemURL: &resulting
-                )
-                if let trashedPath = resulting?.path {
-                    moved.append(TrashUndo.Entry(originalPath: path, trashedPath: trashedPath))
+        guard !paths.isEmpty else { return }
+        let ops = operations
+        DispatchQueue.global(qos: .userInitiated).async {
+            var moved: [TrashUndo.Entry] = []
+            var failed: [String] = []
+            for path in paths {
+                var resulting: NSURL?
+                do {
+                    try FileManager.default.trashItem(
+                        at: URL(fileURLWithPath: path), resultingItemURL: &resulting
+                    )
+                    if let trashedPath = resulting?.path {
+                        moved.append(TrashUndo.Entry(originalPath: path, trashedPath: trashedPath))
+                    }
+                } catch {
+                    NSLog("Ferry 移到废纸篓失败 %@: %@", path, error.localizedDescription)
+                    failed.append(path)
                 }
-            } catch {
-                NSLog("Ferry 移到废纸篓失败 %@: %@", path, error.localizedDescription)
+            }
+            let movedList = moved
+            let failedList = failed
+            DispatchQueue.main.async {
+                if !movedList.isEmpty {
+                    TrashUndo.shared.record(movedList)
+                }
+                if !failedList.isEmpty {
+                    let alert = NSAlert()
+                    alert.messageText = failedList.count == 1
+                        ? "「\((failedList[0] as NSString).lastPathComponent)」没能移到废纸篓"
+                        : "有 \(failedList.count) 个项目没能移到废纸篓"
+                    alert.informativeText = "可以改为永久删除（不可撤销），或保留它们。"
+                    alert.alertStyle = .warning
+                    alert.addButton(withTitle: "永久删除")
+                    alert.addButton(withTitle: "保留")
+                    if alert.runModal() == .alertFirstButtonReturn {
+                        ops.deletePermanently(failedList)
+                    }
+                }
             }
         }
-        if !moved.isEmpty {
-            TrashUndo.shared.record(moved)
-        }
-        onRequestReload()
     }
 
     private func confirmDelete(_ paths: [String]) {

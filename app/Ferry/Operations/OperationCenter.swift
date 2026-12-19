@@ -75,12 +75,19 @@ final class OperationCenter: ObservableObject {
 
     // MARK: - 发起任务
 
+    /// 任务结束时的回调（主线程，按 taskID 存）。
+    private var finishCallbacks: [UInt64: (FfiOpOutcome) -> Void] = [:]
+
     func copy(_ paths: [String], to destination: String) {
         submit(.copy(sources: paths, destination: destination), title: "复制")
     }
 
-    func move(_ paths: [String], to destination: String) {
-        submit(.move(sources: paths, destination: destination), title: "移动")
+    /// `onFinish` 在主线程、任务结束时调用（带结果）。
+    func move(_ paths: [String], to destination: String, onFinish: ((FfiOpOutcome) -> Void)? = nil) {
+        let taskID = submit(.move(sources: paths, destination: destination), title: "移动")
+        if let onFinish {
+            finishCallbacks[taskID] = onFinish
+        }
     }
 
     func rename(_ path: String, to newName: String) {
@@ -122,10 +129,12 @@ final class OperationCenter: ObservableObject {
         hasActiveWork = items.contains { !$0.isFinished }
     }
 
-    private func submit(_ task: FfiOpTask, title: String) {
+    @discardableResult
+    private func submit(_ task: FfiOpTask, title: String) -> UInt64 {
         let taskID = queue?.submit(task: task) ?? 0
         items.append(OperationItem(taskID: taskID, title: title))
         hasActiveWork = true
+        return taskID
     }
 
     // MARK: - 回调
@@ -149,8 +158,8 @@ final class OperationCenter: ObservableObject {
             items[index].bytesPerSecond = progress.bytesPerSecond
 
         case .conflict(let taskID, let source, let destination, let reply):
-            let choice = askConflict(taskID: taskID, source: source, destination: destination)
-            reply(choice)
+            // 改挂在窗口上的 sheet：不阻塞主线程，其他窗口/标签仍可操作。
+            presentConflict(taskID: taskID, source: source, destination: destination, reply: reply)
 
         case .note(let taskID, let text):
             if let index = index(of: taskID) {
@@ -173,6 +182,9 @@ final class OperationCenter: ObservableObject {
                 items[index].state = .failed(message)
             }
             hasActiveWork = items.contains { !$0.isFinished }
+            if let callback = finishCallbacks.removeValue(forKey: taskID) {
+                callback(outcome)
+            }
         }
     }
 
@@ -180,11 +192,16 @@ final class OperationCenter: ObservableObject {
         items.firstIndex { $0.taskID == taskID }
     }
 
-    /// 同步弹冲突对话框（Rust 在后台线程等这个返回值）。
+    /// 冲突对话框：挂在主窗口上的 sheet（不阻塞主线程，其他窗口/标签仍可操作）。
     ///
-    /// 用 `runModal()`：Rust 侧必须同步拿到选择，异步回调做不到。
-    /// 超时（5 分钟）时自动按「跳过」处理，并在进度面板写明。
-    private func askConflict(taskID: UInt64, source: String, destination: String) -> FfiConflictChoice {
+    /// Rust 侧在后台线程等回复；用户在 sheet 里点完按钮后，通过 `reply` 把选择送回去。
+    /// 没有可用窗口时退回同步弹框。
+    private func presentConflict(
+        taskID: UInt64,
+        source: String,
+        destination: String,
+        reply: @escaping @Sendable (FfiConflictChoice) -> Void
+    ) {
         if let index = index(of: taskID) {
             items[index].note = nil
         }
@@ -199,18 +216,26 @@ final class OperationCenter: ObservableObject {
         alert.showsSuppressionButton = true
         alert.suppressionButton?.title = "对后续所有冲突执行同样操作"
 
-        let response = alert.runModal()
-        let sticky = alert.suppressionButton?.state == .on
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
+            let sticky = alert.suppressionButton?.state == .on
+            let choice: FfiConflictChoice
+            switch response {
+            case .alertFirstButtonReturn:
+                choice = sticky ? .replaceAll : .replace
+            case .alertSecondButtonReturn:
+                choice = sticky ? .skipAll : .skip
+            case .alertThirdButtonReturn:
+                choice = sticky ? .keepBothAll : .keepBoth
+            default:
+                choice = .cancel
+            }
+            reply(choice)
+        }
 
-        switch response {
-        case .alertFirstButtonReturn:
-            return sticky ? .replaceAll : .replace
-        case .alertSecondButtonReturn:
-            return sticky ? .skipAll : .skip
-        case .alertThirdButtonReturn:
-            return sticky ? .keepBothAll : .keepBoth
-        default:
-            return .cancel
+        if let window = NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first(where: { $0.isVisible }) {
+            alert.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            finish(alert.runModal())
         }
     }
 }
