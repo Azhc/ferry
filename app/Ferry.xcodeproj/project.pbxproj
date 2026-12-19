@@ -1,0 +1,530 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		1A0000000000000000000011 /* FerryApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000008 /* FerryApp.swift */; };
+		1A0000000000000000000012 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000009 /* ContentView.swift */; };
+		1A0000000000000000000013 /* fm_ffi.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000000000000000000000A /* fm_ffi.swift */; };
+		1A0000000000000000000014 /* libfm_ffi.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 1A000000000000000000000B /* libfm_ffi.a */; };
+		1A0000000000000000000040 /* BrowserState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000030 /* BrowserState.swift */; };
+		1A0000000000000000000041 /* DirectoryLoader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000031 /* DirectoryLoader.swift */; };
+		1A0000000000000000000042 /* FileListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000032 /* FileListView.swift */; };
+		1A0000000000000000000043 /* IconCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000033 /* IconCache.swift */; };
+		1A0000000000000000000044 /* AddressBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000034 /* AddressBarView.swift */; };
+		1A0000000000000000000045 /* FolderTreeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000035 /* FolderTreeView.swift */; };
+		1A0000000000000000000046 /* TabStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000036 /* TabStore.swift */; };
+		1A0000000000000000000047 /* OperationCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000037 /* OperationCenter.swift */; };
+		1A0000000000000000000048 /* ProgressPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000038 /* ProgressPanel.swift */; };
+		1A000000000000000000004A /* TrashUndo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000000000000000000003A /* TrashUndo.swift */; };
+		1A000000000000000000006A /* FullDiskAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000069 /* FullDiskAccess.swift */; };
+		1A000000000000000000006C /* FullDiskAccessBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000000000000000000006B /* FullDiskAccessBanner.swift */; };
+		1A0000000000000000000068 /* IconGridView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000067 /* IconGridView.swift */; };
+		1A0000000000000000000049 /* FileListRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000039 /* FileListRegistry.swift */; };
+		1A0000000000000000000056 /* TagStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000000000000000000004B /* TagStore.swift */; };
+		1A0000000000000000000057 /* ViewSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000000000000000000004C /* ViewSettings.swift */; };
+		1A0000000000000000000062 /* SearchStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000060 /* SearchStore.swift */; };
+		1A0000000000000000000066 /* BatchRenameSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000065 /* BatchRenameSheet.swift */; };
+		1A0000000000000000000063 /* SearchSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000061 /* SearchSheet.swift */; };
+		1A000000000000000000005D /* FolderSizeStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000000000000000000005C /* FolderSizeStore.swift */; };
+		1A0000000000000000000058 /* VolumeResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000000000000000000004D /* VolumeResolver.swift */; };
+		1A0000000000000000000059 /* QuickLookPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000000000000000000004E /* QuickLookPanel.swift */; };
+		1A000000000000000000005A /* PreviewPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000000000000000000004F /* PreviewPane.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		1A0000000000000000000007 /* Ferry.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Ferry.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		1A0000000000000000000008 /* FerryApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FerryApp.swift; sourceTree = "<group>"; };
+		1A0000000000000000000009 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		1A000000000000000000000A /* fm_ffi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = fm_ffi.swift; sourceTree = "<group>"; };
+		1A000000000000000000000B /* libfm_ffi.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; path = libfm_ffi.a; sourceTree = "<group>"; };
+		1A0000000000000000000020 /* fm_ffiFFI.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = fm_ffiFFI.h; sourceTree = "<group>"; };
+		1A0000000000000000000021 /* fm_ffiFFI.modulemap */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.module-map"; path = fm_ffiFFI.modulemap; sourceTree = "<group>"; };
+		1A0000000000000000000022 /* build-rust.sh */ = {isa = PBXFileReference; lastKnownFileType = text.script.sh; path = "build-rust.sh"; sourceTree = "<group>"; };
+		1A0000000000000000000030 /* BrowserState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowserState.swift; sourceTree = "<group>"; };
+		1A0000000000000000000031 /* DirectoryLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectoryLoader.swift; sourceTree = "<group>"; };
+		1A0000000000000000000032 /* FileListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileListView.swift; sourceTree = "<group>"; };
+		1A0000000000000000000033 /* IconCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IconCache.swift; sourceTree = "<group>"; };
+		1A0000000000000000000034 /* AddressBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddressBarView.swift; sourceTree = "<group>"; };
+		1A0000000000000000000035 /* FolderTreeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderTreeView.swift; sourceTree = "<group>"; };
+		1A0000000000000000000036 /* TabStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabStore.swift; sourceTree = "<group>"; };
+		1A0000000000000000000037 /* OperationCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OperationCenter.swift; sourceTree = "<group>"; };
+		1A0000000000000000000038 /* ProgressPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProgressPanel.swift; sourceTree = "<group>"; };
+		1A000000000000000000003A /* TrashUndo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrashUndo.swift; sourceTree = "<group>"; };
+		1A0000000000000000000067 /* IconGridView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IconGridView.swift; sourceTree = "<group>"; };
+		1A0000000000000000000039 /* FileListRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileListRegistry.swift; sourceTree = "<group>"; };
+		1A000000000000000000004B /* TagStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TagStore.swift; sourceTree = "<group>"; };
+		1A000000000000000000004C /* ViewSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewSettings.swift; sourceTree = "<group>"; };
+		1A0000000000000000000069 /* FullDiskAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FullDiskAccess.swift; sourceTree = "<group>"; };
+		1A000000000000000000006B /* FullDiskAccessBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FullDiskAccessBanner.swift; sourceTree = "<group>"; };
+		1A0000000000000000000060 /* SearchStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchStore.swift; sourceTree = "<group>"; };
+		1A0000000000000000000065 /* BatchRenameSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatchRenameSheet.swift; sourceTree = "<group>"; };
+		1A0000000000000000000061 /* SearchSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchSheet.swift; sourceTree = "<group>"; };
+		1A000000000000000000005C /* FolderSizeStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderSizeStore.swift; sourceTree = "<group>"; };
+		1A000000000000000000004D /* VolumeResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VolumeResolver.swift; sourceTree = "<group>"; };
+		1A000000000000000000004E /* QuickLookPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickLookPanel.swift; sourceTree = "<group>"; };
+		1A000000000000000000004F /* PreviewPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewPane.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		1A000000000000000000000E /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1A0000000000000000000014 /* libfm_ffi.a in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		1A0000000000000000000002 = {
+			isa = PBXGroup;
+			children = (
+				1A0000000000000000000004 /* Ferry */,
+				1A0000000000000000000006 /* Generated */,
+				1A0000000000000000000023 /* scripts */,
+				1A0000000000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		1A0000000000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				1A0000000000000000000007 /* Ferry.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		1A0000000000000000000004 /* Ferry */ = {
+			isa = PBXGroup;
+			children = (
+				1A0000000000000000000005 /* App */,
+				1A0000000000000000000050 /* Browser */,
+				1A0000000000000000000053 /* AddressBar */,
+				1A0000000000000000000055 /* Operations */,
+				1A0000000000000000000054 /* Sidebar */,
+				1A0000000000000000000051 /* FileList */,
+				1A0000000000000000000052 /* Services */,
+				1A000000000000000000005B /* Preview */,
+				1A0000000000000000000064 /* Search */,
+			);
+			path = Ferry;
+			sourceTree = "<group>";
+		};
+		1A0000000000000000000005 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				1A0000000000000000000008 /* FerryApp.swift */,
+				1A0000000000000000000009 /* ContentView.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		1A0000000000000000000006 /* Generated */ = {
+			isa = PBXGroup;
+			children = (
+				1A000000000000000000000A /* fm_ffi.swift */,
+				1A0000000000000000000020 /* fm_ffiFFI.h */,
+				1A0000000000000000000021 /* fm_ffiFFI.modulemap */,
+				1A000000000000000000000B /* libfm_ffi.a */,
+			);
+			path = Generated;
+			sourceTree = "<group>";
+		};
+		1A0000000000000000000023 /* scripts */ = {
+			isa = PBXGroup;
+			children = (
+				1A0000000000000000000022 /* build-rust.sh */,
+			);
+			path = ../scripts;
+			sourceTree = "<group>";
+		};
+		1A0000000000000000000050 /* Browser */ = {
+			isa = PBXGroup;
+			children = (
+				1A0000000000000000000030 /* BrowserState.swift */,
+				1A0000000000000000000031 /* DirectoryLoader.swift */,
+				1A0000000000000000000036 /* TabStore.swift */,
+			);
+			path = Browser;
+			sourceTree = "<group>";
+		};
+		1A0000000000000000000051 /* FileList */ = {
+			isa = PBXGroup;
+			children = (
+				1A0000000000000000000032 /* FileListView.swift */,
+				1A0000000000000000000039 /* FileListRegistry.swift */,
+				1A0000000000000000000067 /* IconGridView.swift */,
+			);
+			path = FileList;
+			sourceTree = "<group>";
+		};
+		1A0000000000000000000052 /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				1A0000000000000000000033 /* IconCache.swift */,
+				1A000000000000000000004B /* TagStore.swift */,
+				1A000000000000000000004C /* ViewSettings.swift */,
+				1A000000000000000000004D /* VolumeResolver.swift */,
+				1A000000000000000000005C /* FolderSizeStore.swift */,
+				1A0000000000000000000060 /* SearchStore.swift */,
+				1A0000000000000000000069 /* FullDiskAccess.swift */,
+				1A000000000000000000006B /* FullDiskAccessBanner.swift */,
+			);
+			path = Services;
+			sourceTree = "<group>";
+		};
+		1A0000000000000000000053 /* AddressBar */ = {
+			isa = PBXGroup;
+			children = (
+				1A0000000000000000000034 /* AddressBarView.swift */,
+			);
+			path = AddressBar;
+			sourceTree = "<group>";
+		};
+		1A0000000000000000000054 /* Sidebar */ = {
+			isa = PBXGroup;
+			children = (
+				1A0000000000000000000035 /* FolderTreeView.swift */,
+			);
+			path = Sidebar;
+			sourceTree = "<group>";
+		};
+		1A0000000000000000000055 /* Operations */ = {
+			isa = PBXGroup;
+			children = (
+				1A0000000000000000000037 /* OperationCenter.swift */,
+				1A0000000000000000000038 /* ProgressPanel.swift */,
+				1A000000000000000000003A /* TrashUndo.swift */,
+			);
+			path = Operations;
+			sourceTree = "<group>";
+		};
+		1A0000000000000000000064 /* Search */ = {
+			isa = PBXGroup;
+			children = (
+				1A0000000000000000000061 /* SearchSheet.swift */,
+				1A0000000000000000000065 /* BatchRenameSheet.swift */,
+			);
+			path = Search;
+			sourceTree = "<group>";
+		};
+		1A000000000000000000005B /* Preview */ = {
+			isa = PBXGroup;
+			children = (
+				1A000000000000000000004E /* QuickLookPanel.swift */,
+				1A000000000000000000004F /* PreviewPane.swift */,
+			);
+			path = Preview;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		1A000000000000000000000C /* Ferry */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 1A0000000000000000000018 /* Build configuration list for PBXNativeTarget "Ferry" */;
+			buildPhases = (
+				1A0000000000000000000010 /* Build Rust core */,
+				1A000000000000000000000D /* Sources */,
+				1A000000000000000000000E /* Frameworks */,
+				1A000000000000000000000F /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Ferry;
+			productName = Ferry;
+			productReference = 1A0000000000000000000007 /* Ferry.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		1A0000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					1A000000000000000000000C = {
+						CreatedOnToolsVersion = 16.0;
+					};
+				};
+			};
+			buildConfigurationList = 1A0000000000000000000015 /* Build configuration list for PBXProject "Ferry" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+				"zh-Hans",
+			);
+			mainGroup = 1A0000000000000000000002;
+			productRefGroup = 1A0000000000000000000003 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				1A000000000000000000000C /* Ferry */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		1A000000000000000000000F /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		1A0000000000000000000010 /* Build Rust core */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build Rust core";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(SRCROOT)/Generated/libfm_ffi.a",
+				"$(SRCROOT)/Generated/fm_ffi.swift",
+				"$(SRCROOT)/Generated/fm_ffiFFI.h",
+				"$(SRCROOT)/Generated/fm_ffiFFI.modulemap",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "\"$SRCROOT/../scripts/build-rust.sh\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		1A000000000000000000000D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1A0000000000000000000011 /* FerryApp.swift in Sources */,
+				1A0000000000000000000012 /* ContentView.swift in Sources */,
+				1A0000000000000000000013 /* fm_ffi.swift in Sources */,
+				1A0000000000000000000040 /* BrowserState.swift in Sources */,
+				1A0000000000000000000041 /* DirectoryLoader.swift in Sources */,
+				1A0000000000000000000042 /* FileListView.swift in Sources */,
+				1A0000000000000000000049 /* FileListRegistry.swift in Sources */,
+				1A0000000000000000000068 /* IconGridView.swift in Sources */,
+				1A0000000000000000000056 /* TagStore.swift in Sources */,
+				1A0000000000000000000057 /* ViewSettings.swift in Sources */,
+				1A0000000000000000000058 /* VolumeResolver.swift in Sources */,
+				1A000000000000000000005D /* FolderSizeStore.swift in Sources */,
+				1A0000000000000000000062 /* SearchStore.swift in Sources */,
+				1A000000000000000000006A /* FullDiskAccess.swift in Sources */,
+				1A000000000000000000006C /* FullDiskAccessBanner.swift in Sources */,
+				1A0000000000000000000063 /* SearchSheet.swift in Sources */,
+				1A0000000000000000000066 /* BatchRenameSheet.swift in Sources */,
+				1A0000000000000000000059 /* QuickLookPanel.swift in Sources */,
+				1A000000000000000000005A /* PreviewPane.swift in Sources */,
+				1A0000000000000000000043 /* IconCache.swift in Sources */,
+				1A0000000000000000000044 /* AddressBarView.swift in Sources */,
+				1A0000000000000000000047 /* OperationCenter.swift in Sources */,
+				1A0000000000000000000048 /* ProgressPanel.swift in Sources */,
+				1A000000000000000000004A /* TrashUndo.swift in Sources */,
+				1A0000000000000000000045 /* FolderTreeView.swift in Sources */,
+				1A0000000000000000000046 /* TabStore.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		1A0000000000000000000016 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		1A0000000000000000000017 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		1A0000000000000000000019 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS = NO;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Ferry;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_NSDesktopFolderUsageDescription = "Ferry 需要访问「桌面」来浏览和整理文件。";
+				INFOPLIST_KEY_NSDocumentsFolderUsageDescription = "Ferry 需要访问「文稿」来浏览和整理文件。";
+				INFOPLIST_KEY_NSDownloadsFolderUsageDescription = "Ferry 需要访问「下载」来浏览和整理文件。";
+				INFOPLIST_KEY_NSRemovableVolumesUsageDescription = "Ferry 需要访问可移除卷来浏览和整理其中的文件。";
+				INFOPLIST_KEY_NSNetworkVolumesUsageDescription = "Ferry 需要访问网络卷来浏览和整理其中的文件。";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/Generated",
+				);
+				MARKETING_VERSION = 0.1.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lfm_ffi",
+					"-framework",
+					Security,
+					"-framework",
+					CoreFoundation,
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.ferry.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_INCLUDE_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/Generated",
+				);
+				OTHER_SWIFT_FLAGS = (
+					"$(inherited)",
+					"-Xcc",
+					"-fmodule-map-file=$(SRCROOT)/Generated/fm_ffiFFI.modulemap",
+				);
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		1A000000000000000000001A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS = NO;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Automatic;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Ferry;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.utilities";
+				INFOPLIST_KEY_NSDesktopFolderUsageDescription = "Ferry 需要访问「桌面」来浏览和整理文件。";
+				INFOPLIST_KEY_NSDocumentsFolderUsageDescription = "Ferry 需要访问「文稿」来浏览和整理文件。";
+				INFOPLIST_KEY_NSDownloadsFolderUsageDescription = "Ferry 需要访问「下载」来浏览和整理文件。";
+				INFOPLIST_KEY_NSRemovableVolumesUsageDescription = "Ferry 需要访问可移除卷来浏览和整理其中的文件。";
+				INFOPLIST_KEY_NSNetworkVolumesUsageDescription = "Ferry 需要访问网络卷来浏览和整理其中的文件。";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/Generated",
+				);
+				MARKETING_VERSION = 0.1.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lfm_ffi",
+					"-framework",
+					Security,
+					"-framework",
+					CoreFoundation,
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.ferry.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_INCLUDE_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/Generated",
+				);
+				OTHER_SWIFT_FLAGS = (
+					"$(inherited)",
+					"-Xcc",
+					"-fmodule-map-file=$(SRCROOT)/Generated/fm_ffiFFI.modulemap",
+				);
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		1A0000000000000000000015 /* Build configuration list for PBXProject "Ferry" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1A0000000000000000000016 /* Debug */,
+				1A0000000000000000000017 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		1A0000000000000000000018 /* Build configuration list for PBXNativeTarget "Ferry" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1A0000000000000000000019 /* Debug */,
+				1A000000000000000000001A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 1A0000000000000000000001 /* Project object */;
+}

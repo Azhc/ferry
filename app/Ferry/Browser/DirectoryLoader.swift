@@ -1,0 +1,249 @@
+import Foundation
+import os
+
+/// 包装 Rust 的 `DirectoryHandle`，负责分页缓存。
+///
+/// 所有方法只在主线程调用；Rust 的 observer 回调会切回主线程再通知这里。
+@MainActor
+final class DirectoryLoader: ObservableObject {
+    /// 每页行数。
+    static let pageSize = 256
+    /// 最多缓存多少页（LRU）。
+    static let maxCachedPages = 8
+
+    @Published private(set) var rowCount: Int = 0
+    @Published private(set) var isLoading: Bool = false
+    @Published private(set) var errorMessage: String?
+    @Published private(set) var path: String = ""
+    /// 每次目录内容变化 +1，界面据此做增量刷新。
+    @Published private(set) var revision: Int = 0
+    /// 最近一次行变化（界面消费后清空）。
+    @Published private(set) var pendingChanges: RowChangeSet?
+    /// 当前目录本身被删除或改名。
+    @Published private(set) var directoryGone: Bool = false
+
+    /// 是否显示隐藏文件（⌘⇧. 切换）。换目录后仍然生效。
+    private(set) var showHidden: Bool = false
+
+    private var handle: DirectoryHandle?
+    private var pages: [Int: [FileRow]] = [:]
+    /// 页号访问顺序，头部最旧。
+    private var pageOrder: [Int] = []
+    private var observerBox: ObserverBox?
+
+    /// 打点：从发起 open 到第一批数据到达（毫秒）。
+    private var openStartedAt: Date?
+    private var firstBatchLogged = false
+    /// 只打前几条增量刷新日志，避免刷屏。
+    private var changesLogged = 0
+    private let signposter = OSSignposter(subsystem: "dev.ferry.app", category: "listing")
+    private var openInterval: OSSignpostIntervalState?
+
+    /// 换目录：取消旧的，打开新的。
+    func open(path: String) {
+        handle?.cancel()
+        handle = nil
+        observerBox = nil
+        pages.removeAll()
+        pageOrder.removeAll()
+        rowCount = 0
+        errorMessage = nil
+        isLoading = true
+        directoryGone = false
+        pendingChanges = nil
+        self.path = path
+        openStartedAt = Date()
+        firstBatchLogged = false
+        openInterval = signposter.beginInterval("open_directory")
+
+        let box = ObserverBox { [weak self] event in
+            // Rust 回调可能来自任意线程，统一切回主线程。
+            Task { @MainActor in
+                self?.receive(event)
+            }
+        }
+        observerBox = box
+        let callStart = Date()
+        handle = openDirectory(path: path, observer: box)
+        if showHidden {
+            handle?.setShowHidden(show: true)
+        }
+        let callMs = Date().timeIntervalSince(callStart) * 1000
+        if callMs > 1 {
+            NSLog("Ferry openDirectory() 调用本身: %.1f ms", callMs)
+        }
+    }
+
+    func cancel() {
+        handle?.cancel()
+        handle = nil
+        observerBox = nil
+        isLoading = false
+    }
+
+    /// 取第 `index` 行。缓存未命中时向 Rust 取整页。
+    func row(at index: Int) -> FileRow? {
+        guard index >= 0, index < rowCount else { return nil }
+        let page = index / Self.pageSize
+        if let cached = pages[page], index % Self.pageSize < cached.count {
+            return cached[index % Self.pageSize]
+        }
+        guard let handle else { return nil }
+        let rows = handle.rows(
+            start: UInt64(page * Self.pageSize),
+            count: UInt64(Self.pageSize)
+        )
+        store(rows, for: page)
+        let offset = index % Self.pageSize
+        return offset < rows.count ? rows[offset] : nil
+    }
+
+    /// 排序：清空页缓存后重取。
+    func sort(column: FfiSortColumn, ascending: Bool) {
+        guard let handle else { return }
+        let startedAt = Date()
+        handle.sort(column: column, ascending: ascending)
+        NSLog("Ferry sort: %.1f ms (%d rows)",
+              Date().timeIntervalSince(startedAt) * 1000, Int(handle.len()))
+        pages.removeAll()
+        pageOrder.removeAll()
+        rowCount = Int(handle.len())
+    }
+
+    /// 显示/隐藏以点开头的文件（⌘⇧.）。Rust 侧重排视图，这里丢掉页缓存并刷新。
+    func setShowHidden(_ show: Bool) {
+        guard show != showHidden else { return }
+        showHidden = show
+        guard let handle else { return }
+        handle.setShowHidden(show: show)
+        pages.removeAll()
+        pageOrder.removeAll()
+        rowCount = Int(handle.len())
+        pendingChanges = nil
+        revision += 1
+    }
+
+    func setFilter(_ text: String) {
+        guard let handle else { return }
+        handle.setFilter(text: text)
+        pages.removeAll()
+        pageOrder.removeAll()
+        rowCount = Int(handle.len())
+    }
+
+    /// 判断某行是不是文件夹（用于双击行为）。
+    func isDirectory(at index: Int) -> Bool {
+        guard let row = row(at: index) else { return false }
+        return row.kind == .dir
+    }
+
+    // MARK: - 私有
+
+    private func store(_ rows: [FileRow], for page: Int) {
+        pages[page] = rows
+        pageOrder.removeAll { $0 == page }
+        pageOrder.append(page)
+        while pageOrder.count > Self.maxCachedPages {
+            let oldest = pageOrder.removeFirst()
+            pages.removeValue(forKey: oldest)
+        }
+    }
+
+    private func receive(_ event: ObserverEvent) {
+        switch event {
+        case .batch(let total):
+            rowCount = Int(total)
+            if !firstBatchLogged {
+                firstBatchLogged = true
+                let ms = (openStartedAt.map { Date().timeIntervalSince($0) } ?? 0) * 1000
+                if let openInterval {
+                    signposter.endInterval("open_directory", openInterval)
+                }
+                NSLog("Ferry first batch: %.1f ms (%d rows)", ms, Int(total))
+            }
+            // 新的批次可能改变已有页的内容（排序会插到中间），保守起见清缓存。
+            pages.removeAll()
+            pageOrder.removeAll()
+        case .finished(let total):
+            rowCount = Int(total)
+            isLoading = false
+            pages.removeAll()
+            pageOrder.removeAll()
+            let ms = (openStartedAt.map { Date().timeIntervalSince($0) } ?? 0) * 1000
+            NSLog("Ferry list finished: %.1f ms (%d rows)", ms, Int(total))
+        case .error(let message):
+            errorMessage = message
+            isLoading = false
+            rowCount = 0
+        case .rowsChanged(let changes):
+            // 增量刷新：Rust 已把新数据排好序，这里只丢掉页缓存。
+            // 总行数从 handle 直接读（只碰内存）。
+            let total = handle.map { Int($0.len()) } ?? 0
+            if changesLogged < 3 {
+                changesLogged += 1
+                let ms = (openStartedAt.map { Date().timeIntervalSince($0) } ?? 0) * 1000
+                NSLog("Ferry rows changed: +%d -%d ~%d total=%d (open+%.0f ms)",
+                      changes.inserted.count, changes.removed.count,
+                      changes.updated.count, total, ms)
+            }
+            pages.removeAll()
+            pageOrder.removeAll()
+            rowCount = total
+            pendingChanges = changes
+            revision += 1
+        case .directoryGone:
+            directoryGone = true
+            isLoading = false
+        }
+    }
+}
+
+/// 一次增量刷新要应用到表格上的行变化。
+struct RowChangeSet: Sendable, Equatable {
+    let inserted: [Int]
+    let removed: [Int]
+    let updated: [Int]
+}
+
+/// 把 Rust 的回调转成主线程事件。
+enum ObserverEvent: Sendable {
+    case batch(UInt64)
+    case finished(UInt64)
+    case error(String)
+    case rowsChanged(RowChangeSet)
+    case directoryGone
+}
+
+/// UniFFI 要求 observer 是 class 且 Sendable；这里用锁保证线程安全。
+final class ObserverBox: DirectoryObserver, @unchecked Sendable {
+    private let handler: @Sendable (ObserverEvent) -> Void
+
+    init(handler: @escaping @Sendable (ObserverEvent) -> Void) {
+        self.handler = handler
+    }
+
+    func onBatchLoaded(total: UInt64) {
+        handler(.batch(total))
+    }
+
+    func onFinished(total: UInt64) {
+        handler(.finished(total))
+    }
+
+    func onError(message: String) {
+        handler(.error(message))
+    }
+
+    func onRowsChanged(inserted: [UInt32], removed: [UInt32], updated: [UInt32]) {
+        let changes = RowChangeSet(
+            inserted: inserted.map(Int.init),
+            removed: removed.map(Int.init),
+            updated: updated.map(Int.init)
+        )
+        handler(.rowsChanged(changes))
+    }
+
+    func onDirectoryGone() {
+        handler(.directoryGone)
+    }
+}

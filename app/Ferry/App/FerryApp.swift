@@ -1,0 +1,96 @@
+import SwiftUI
+
+@main
+struct FerryApp: App {
+    var body: some Scene {
+        WindowGroup("Ferry") {
+            ContentView()
+                .frame(minWidth: 760, minHeight: 460)
+        }
+        .commands {
+            CommandGroup(replacing: .sidebar) {}
+            // 复制/剪切/粘贴/全选保留系统标准的编辑菜单：它们走响应链，
+            // 焦点在表格时由 FileListTableView 的 copy:/cut:/paste: 接管，
+            // 焦点在地址栏等文本框时仍然正常粘贴文字。
+            CommandGroup(replacing: .newItem) {
+                Button("新建标签") { FocusedValuesBridge.shared.newTab?() }
+                    .keyboardShortcut("t", modifiers: .command)
+                Button("新建文件夹") { FileListRegistry.shared.active?.performNewFolder() }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+            }
+            CommandGroup(after: .newItem) {
+                Button("关闭标签") { FocusedValuesBridge.shared.closeTab?() }
+                    .keyboardShortcut("w", modifiers: .command)
+            }
+            CommandGroup(replacing: .undoRedo) {
+                Button("撤销删除") { FocusedValuesBridge.shared.undoTrash?() }
+                    .keyboardShortcut("z", modifiers: .command)
+                    .disabled(!TrashUndo.shared.canUndo)
+            }
+            CommandMenu("显示") {
+                Button(ViewSettings.shared.showHidden ? "隐藏隐藏文件" : "显示隐藏文件") {
+                    ViewSettings.shared.showHidden.toggle()
+                }
+                .keyboardShortcut(".", modifiers: [.command, .shift])
+                Button(ViewSettings.shared.showPreview ? "隐藏预览窗格" : "显示预览窗格") {
+                    ViewSettings.shared.showPreview.toggle()
+                }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                Divider()
+                Button(ViewSettings.shared.iconView ? "使用列表视图" : "使用图标视图") {
+                    ViewSettings.shared.iconView.toggle()
+                }
+                .keyboardShortcut("1", modifiers: [.command, .option])
+                Button("取消计算文件夹大小") { FolderSizeStore.shared.cancel() }
+            }
+            CommandMenu("编辑") {
+                Button("在个人目录中搜索…") { FocusedValuesBridge.shared.showSearch?() }
+                    .keyboardShortcut("f", modifiers: .command)
+            }
+            CommandMenu("前往") {
+                Button("后退") { FocusedValuesBridge.shared.back?() }
+                    .keyboardShortcut("[", modifiers: .command)
+                Button("前进") { FocusedValuesBridge.shared.forward?() }
+                    .keyboardShortcut("]", modifiers: .command)
+                Button("上一级") { FocusedValuesBridge.shared.up?() }
+                    .keyboardShortcut(.upArrow, modifiers: .command)
+                Divider()
+                Button("输入路径") { FocusedValuesBridge.shared.focusAddressBar?() }
+                    .keyboardShortcut("l", modifiers: .command)
+                Button("下一个标签") { FocusedValuesBridge.shared.nextTab?() }
+                    .keyboardShortcut(.tab, modifiers: .control)
+                Button("上一个标签") { FocusedValuesBridge.shared.previousTab?() }
+                    .keyboardShortcut(.tab, modifiers: [.control, .shift])
+            }
+            CommandMenu("文件") {
+                // F2 由 FileListTableView 的 keyDown 拦截（SwiftUI 的
+                // KeyEquivalent 没有 F2），菜单项这里不设快捷键。
+                Button("重命名") { FileListRegistry.shared.active?.beginRename() }
+                Button("批量重命名…") { BatchRenameCoordinator.shared.startWithSelection() }
+                Divider()
+                Button("移到废纸篓") { FileListRegistry.shared.active?.performTrash() }
+                    .keyboardShortcut(.delete, modifiers: .command)
+                Button("永久删除…") { FileListRegistry.shared.active?.performDeletePermanently() }
+                    .keyboardShortcut(.delete, modifiers: [.command, .shift])
+            }
+        }
+    }
+}
+
+/// 菜单命令拿不到 SwiftUI 的 FocusedValue，用一个单例桥接。
+///
+/// ContentView 出现时把自己的动作写进来；菜单项调用它。
+@MainActor
+final class FocusedValuesBridge {
+    static let shared = FocusedValuesBridge()
+    var back: (() -> Void)?
+    var forward: (() -> Void)?
+    var up: (() -> Void)?
+    var newTab: (() -> Void)?
+    var closeTab: (() -> Void)?
+    var nextTab: (() -> Void)?
+    var previousTab: (() -> Void)?
+    var focusAddressBar: (() -> Void)?
+    var undoTrash: (() -> Void)?
+    var showSearch: (() -> Void)?
+}

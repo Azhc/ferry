@@ -1,0 +1,17 @@
+# Rust
+core/target/
+**/target/
+
+# 构建产物
+build/
+app/Generated/
+*.xcodeproj/xcuserdata/
+*.xcodeproj/project.xcworkspace/xcuserdata/
+*.xcuserstate
+
+# 截图与临时测试数据（仓库里只保留 testdata/demo）
+testdata/*
+!testdata/demo/
+
+# macOS
+.DS_Store
