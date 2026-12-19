@@ -802,6 +802,17 @@ extension FileListController: NSTableViewDelegate {
         proposedRow row: Int,
         proposedDropOperation dropOperation: NSTableView.DropOperation
     ) -> NSDragOperation {
+        let target: String
+        if let entry = row >= 0 && row < tableView.numberOfRows ? loader?.row(at: row) : nil,
+           entry.kind == .dir {
+            target = entry.path
+        } else {
+            target = loader?.path ?? ""
+        }
+        // 不能把文件夹拖进它自己或它的子目录里。
+        if Self.dropWouldRecurse(info: info, target: target) {
+            return []
+        }
         guard let entry = row >= 0 && row < tableView.numberOfRows ? loader?.row(at: row) : nil,
               entry.kind == .dir
         else {
@@ -811,6 +822,26 @@ extension FileListController: NSTableViewDelegate {
         }
         tableView.setDropRow(row, dropOperation: .on)
         return .copy
+    }
+
+    /// 拖入的源里是否有文件夹等于目标或包含目标（拖进自己里面会无限递归）。
+    private static func dropWouldRecurse(info: NSDraggingInfo, target: String) -> Bool {
+        let urls = info.draggingPasteboard.readObjects(
+            forClasses: [NSURL.self],
+            options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL] ?? []
+        let dest = URL(fileURLWithPath: target).standardizedFileURL.path
+        for url in urls {
+            let source = url.standardizedFileURL.path
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: source, isDirectory: &isDir), isDir.boolValue else {
+                continue
+            }
+            if dest == source || dest.hasPrefix(source + "/") {
+                return true
+            }
+        }
+        return false
     }
 
     /// 接收拖入：把源路径交给包装层，由它按同卷/跨卷与修饰键决定复制还是移动。
