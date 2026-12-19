@@ -110,6 +110,9 @@ final class IconGridController: NSObject {
     }
 
     private func requestThumbnail(row: Int, path: String) {
+        // iCloud 占位文件的内容不在本地，生成缩略图会把文件下载下来，
+        // 所以直接跳过，用类型图标代替。
+        if let entry = loader?.row(at: row), entry.isDataless { return }
         let scale = collectionView.window?.backingScaleFactor ?? 2
         let request = QLThumbnailGenerator.Request(
             fileAt: URL(fileURLWithPath: path),

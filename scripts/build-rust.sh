@@ -9,14 +9,30 @@ OUT="$ROOT/app/Generated"
 
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
 
-TARGETS=(aarch64-apple-darwin x86_64-apple-darwin)
+# 与 Xcode 工程里的 MACOSX_DEPLOYMENT_TARGET 保持一致。
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
+
+# Debug 构建只编本机架构（省一半时间）；Release 与发布脚本编通用库。
+if [ "${FERRY_BUILD_MODE:-release}" = "debug" ]; then
+    case "$(uname -m)" in
+        arm64) TARGETS=(aarch64-apple-darwin) ;;
+        x86_64) TARGETS=(x86_64-apple-darwin) ;;
+        *) TARGETS=(aarch64-apple-darwin) ;;
+    esac
+    PROFILE_FLAG=""
+    PROFILE_DIR="debug"
+else
+    TARGETS=(aarch64-apple-darwin x86_64-apple-darwin)
+    PROFILE_FLAG="--release"
+    PROFILE_DIR="release"
+fi
 LIBS=()
 
 for target in "${TARGETS[@]}"; do
-    echo "==> cargo build fm-ffi ($target, release)"
+    echo "==> cargo build fm-ffi ($target, $PROFILE_DIR)"
     cargo build --manifest-path "$CORE/Cargo.toml" \
-        --release --lib -p fm-ffi --target "$target"
-    LIBS+=("$CORE/target/$target/release/libfm_ffi.a")
+        $PROFILE_FLAG --lib -p fm-ffi --target "$target"
+    LIBS+=("$CORE/target/$target/$PROFILE_DIR/libfm_ffi.a")
 done
 
 mkdir -p "$OUT"
@@ -26,7 +42,7 @@ lipo -create "${LIBS[@]}" -output "$OUT/libfm_ffi.a"
 
 echo "==> 构建 uniffi-bindgen"
 cargo build --manifest-path "$CORE/Cargo.toml" \
-    --release --bin uniffi-bindgen -p fm-ffi --features uniffi/cli
+    $PROFILE_FLAG --bin uniffi-bindgen -p fm-ffi --features uniffi/cli
 
 echo "==> 生成 Swift 绑定"
 # library 模式下 uniffi-bindgen 会调用 cargo metadata，必须在 workspace 目录内执行。

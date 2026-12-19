@@ -51,6 +51,7 @@ final class FileListController: NSObject {
     /// 监听标签变化，刷新可见行的色点。
     private var tagObserver: NSObjectProtocol?
     private var clipboardObserver: NSObjectProtocol?
+    private var iconObserver: NSObjectProtocol?
 
     private static let columns: [(id: String, title: String, width: CGFloat)] = [
         ("name", "名称", 320),
@@ -70,6 +71,14 @@ final class FileListController: NSObject {
                 self?.reloadVisibleTags()
             }
         }
+        // 软件包图标在后台取到后重画可见行。
+        iconObserver = NotificationCenter.default.addObserver(
+            forName: IconCache.didLoadIcon, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.reloadVisibleRows()
+            }
+        }
         // 剪贴板变化时刷新可见行，让被剪切的行立刻变淡。
         clipboardObserver = NotificationCenter.default.addObserver(
             forName: Clipboard.didChange, object: nil, queue: .main
@@ -87,6 +96,9 @@ final class FileListController: NSObject {
         }
         if let clipboardObserver {
             NotificationCenter.default.removeObserver(clipboardObserver)
+        }
+        if let iconObserver {
+            NotificationCenter.default.removeObserver(iconObserver)
         }
     }
 
@@ -951,6 +963,15 @@ extension FileListController: NSTableViewDelegate {
         cell.textField = textField
 
         if identifier.rawValue == "name" {
+            // iCloud 云朵图标：占位文件（内容在云端）在名字前显示。
+            let cloud = NSImageView()
+            cloud.translatesAutoresizingMaskIntoConstraints = false
+            cloud.identifier = NSUserInterfaceItemIdentifier("cloudIcon")
+            cloud.imageScaling = .scaleProportionallyDown
+            cloud.image = NSImage(systemSymbolName: "icloud.and.arrow.down", accessibilityDescription: "在 iCloud 中")
+            cloud.isHidden = true
+            cell.addSubview(cloud)
+
             // 访达标签色点：8×8，没有标签时透明但仍占位（避免文字跳动）。
             let dot = NSView()
             dot.translatesAutoresizingMaskIntoConstraints = false
@@ -975,7 +996,11 @@ extension FileListController: NSTableViewDelegate {
                 imageView.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
                 imageView.widthAnchor.constraint(equalToConstant: 16),
                 imageView.heightAnchor.constraint(equalToConstant: 16),
-                textField.leadingAnchor.constraint(equalTo: imageView.trailingAnchor, constant: 6),
+                cloud.leadingAnchor.constraint(equalTo: imageView.trailingAnchor, constant: 4),
+                cloud.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                cloud.widthAnchor.constraint(equalToConstant: 14),
+                cloud.heightAnchor.constraint(equalToConstant: 14),
+                textField.leadingAnchor.constraint(equalTo: cloud.trailingAnchor, constant: 4),
                 textField.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
                 textField.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
             ])

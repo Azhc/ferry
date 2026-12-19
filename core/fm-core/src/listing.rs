@@ -132,7 +132,7 @@ pub fn list_dir_fallback_streaming(
             size,
             modified_ms: mtime_ms(&md),
             created_ms: ctime_ms(&md),
-            is_hidden: is_hidden_name(&name, md.st_flags()),
+            is_hidden: is_hidden_name(&name, file_flags(&md)),
             is_dataless: is_dataless(&md),
         });
 
@@ -185,7 +185,7 @@ pub fn entry_from_path(path: &Path) -> Option<FileEntry> {
         size,
         modified_ms: mtime_ms(&md),
         created_ms: ctime_ms(&md),
-        is_hidden: is_hidden_name(&name, md.st_flags()),
+        is_hidden: is_hidden_name(&name, file_flags(&md)),
         is_dataless: is_dataless(&md),
     })
 }
@@ -224,11 +224,23 @@ fn secs_nanos_to_ms(secs: i64, nanos: i64) -> i64 {
     secs.saturating_mul(1000) + nanos / 1_000_000
 }
 
+/// 文件的 BSD flags。非 macOS 平台没有这个概念，返回 0。
+#[cfg(target_os = "macos")]
+fn file_flags(md: &fs::Metadata) -> u32 {
+    use std::os::macos::fs::MetadataExt;
+    md.st_flags()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn file_flags(_md: &fs::Metadata) -> u32 {
+    0
+}
+
 fn is_dataless(md: &fs::Metadata) -> bool {
     #[cfg(target_os = "macos")]
     {
         const SF_DATALESS: u32 = 0x4000_0000;
-        (md.st_flags() & SF_DATALESS) != 0
+        (file_flags(md) & SF_DATALESS) != 0
     }
     #[cfg(not(target_os = "macos"))]
     {
