@@ -341,12 +341,26 @@ fn run_transfer(
             destination.to_path_buf()
         };
 
+        // 目录复制/移动到它自己里面会无限递归，必须先拒绝。
+        let source_is_dir = fs::symlink_metadata(source)
+            .map(|meta| meta.is_dir())
+            .unwrap_or(false);
+        if source_is_dir && is_same_or_inside(&target, source) {
+            return OpOutcome::Failed("不能把文件夹复制或移动到它自己里面".to_string());
+        }
+
         let mut final_target = target.clone();
+        let mut replacing = false;
         if path_exists(&target) {
             // 源与目标是同一个文件：跳过（Finder 也不做任何事）。
             if same_file(source, &target) {
                 state.skipped += 1;
                 continue;
+            }
+            // 目标在源里面（例如把 a 移动到 p 而 p/a 正是源）：
+            // 替换会先删掉 p/a，等于删掉源本身。
+            if source_is_dir && is_same_or_inside(&target, source) {
+                return OpOutcome::Failed("不能把文件夹复制或移动到它自己里面".to_string());
             }
             match state.resolve_conflict(source, &target) {
                 ConflictChoice::Skip => {
@@ -358,9 +372,13 @@ fn run_transfer(
                     final_target = unique_path(&target);
                 }
                 ConflictChoice::Replace => {
-                    if let Err(message) = remove_existing(&target) {
-                        return OpOutcome::Failed(message);
+                    // 目标是源的上级目录时，删掉目标就等于删掉源。
+                    if is_ancestor_of_source(&target, source) {
+                        return OpOutcome::Failed(
+                            "目标文件夹里包含要复制的项目，不能替换".to_string(),
+                        );
                     }
+                    replacing = true;
                 }
                 // 粘性选择已在 resolve_conflict 里简化成基础值，这里防御性兜底。
                 ConflictChoice::ReplaceAll
@@ -371,16 +389,38 @@ fn run_transfer(
             }
         }
 
+        // 先写到同目录下的临时名：中途取消或失败只需删掉这一个路径，
+        // 不会碰到冲突前就已存在的旧目标。
+        let staging = temp_sibling(&final_target);
         let result = if move_it {
-            move_path(source, &final_target, state)
+            move_path(source, &staging, state)
         } else {
-            copy_path(source, &final_target, state)
+            copy_path(source, &staging, state)
         };
         match result {
-            Ok(()) => state.copied += 1,
-            Err(TransferError::Cancelled) => return OpOutcome::Cancelled,
-            Err(TransferError::Failed(message)) => return OpOutcome::Failed(message),
+            Ok(()) => {}
+            Err(TransferError::Cancelled) => {
+                remove_path(&staging);
+                return OpOutcome::Cancelled;
+            }
+            Err(TransferError::Failed(message)) => {
+                remove_path(&staging);
+                return OpOutcome::Failed(message);
+            }
         }
+
+        // 全部写完再落正式名。
+        let landed = if replacing {
+            swap_in(&staging, &final_target)
+        } else {
+            fs::rename(&staging, &final_target)
+                .map_err(|e| format!("改名失败：{e}"))
+        };
+        if let Err(message) = landed {
+            remove_path(&staging);
+            return OpOutcome::Failed(message);
+        }
+        state.copied += 1;
     }
 
     state.report(true);
@@ -413,11 +453,20 @@ fn run_rename(from: &Path, to_name: &str, state: &mut RunState<'_>) -> OpOutcome
         };
     }
 
-    // 只改大小写：先改成临时名再改回来，大小写不敏感的 APFS 才能生效。
-    let only_case_changed = trimmed.to_lowercase() == display_name(from).to_lowercase();
-    if only_case_changed {
-        let temp = parent.join(format!(".ferry-rename-{}", std::process::id()));
-        if let Err(e) = fs::rename(from, &temp) {
+    // 目标已存在时：同一个文件（大小写不敏感卷上改大小写）走两步改名，
+    // 否则一律拒绝，绝不静默覆盖。
+    let to_exists = path_exists(&to);
+    if to_exists && !same_file(from, &to) {
+        return OpOutcome::Failed("同名项目已存在".to_string());
+    }
+    if !state.tick() {
+        return OpOutcome::Cancelled;
+    }
+
+    if to_exists {
+        // 只改大小写：先改成带随机数的临时名，再改到目标名。
+        let temp = temp_sibling(from);
+        if let Err(e) = rename_exclusive(from, &temp) {
             return OpOutcome::Failed(format!("重命名失败：{e}"));
         }
         if let Err(e) = fs::rename(&temp, &to) {
@@ -432,13 +481,7 @@ fn run_rename(from: &Path, to_name: &str, state: &mut RunState<'_>) -> OpOutcome
         };
     }
 
-    if path_exists(&to) {
-        return OpOutcome::Failed("同名项目已存在".to_string());
-    }
-    if !state.tick() {
-        return OpOutcome::Cancelled;
-    }
-    match fs::rename(from, &to) {
+    match rename_exclusive(from, &to) {
         Ok(()) => {
             state.copied += 1;
             OpOutcome::Done {
@@ -504,21 +547,22 @@ fn copy_path(source: &Path, target: &Path, state: &mut RunState<'_>) -> Result<(
         .map_err(|e| TransferError::Failed(format!("读取源失败：{e}")))?;
 
     if meta.is_dir() && !meta.file_type().is_symlink() {
-        // 目录：先建目录并复制元数据，再递归子项。
-        copy_metadata_only(source, target)
+        // 目录：先用默认权限建目录（保证子项写得进去），递归复制子项，
+        // 最后再把权限 / 标签 / 修改时间等元数据写回去。
+        fs::create_dir(target)
             .map_err(|e| TransferError::Failed(format!("创建目录失败：{e}")))?;
         let children = fs::read_dir(source)
             .map_err(|e| TransferError::Failed(format!("读取目录失败：{e}")))?;
         for child in children {
             if !state.tick() {
-                // 取消：清掉本次创建的目录。
-                let _ = fs::remove_dir_all(target);
                 return Err(TransferError::Cancelled);
             }
             let child = child.map_err(|e| TransferError::Failed(format!("读取目录失败：{e}")))?;
             let child_target = target.join(child.file_name());
             copy_path(&child.path(), &child_target, state)?;
         }
+        copy_dir_metadata(source, target)
+            .map_err(|e| TransferError::Failed(format!("复制目录元数据失败：{e}")))?;
         return Ok(());
     }
 
@@ -570,6 +614,15 @@ extern "C" {
     fn clonefile(
         src: *const libc::c_char,
         dst: *const libc::c_char,
+        flags: u32,
+    ) -> libc::c_int;
+
+    /// `int renamex_np(const char *from, const char *to, unsigned int flags)`
+    ///
+    /// 支持 `RENAME_SWAP`（原子交换）与 `RENAME_EXCL`（目标存在则失败）。
+    fn renamex_np(
+        from: *const libc::c_char,
+        to: *const libc::c_char,
         flags: u32,
     ) -> libc::c_int;
 }
@@ -650,12 +703,158 @@ fn copy_file_with_metadata(
     }
 }
 
-/// 只复制目录本身的元数据（不递归）。
-fn copy_metadata_only(source: &Path, target: &Path) -> io::Result<()> {
-    fs::create_dir(target)?;
-    // 尽力保留权限；失败不影响主流程。
+/// 生成同目录下的临时路径：`.ferry-tmp-<pid>-<counter>-<原名>`。
+///
+/// 放在目标同目录里，落正式名时才是同卷 rename（原子），不会出现跨卷复制。
+fn temp_sibling(path: &Path) -> PathBuf {
+    use std::sync::atomic::AtomicU64;
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = display_name(path);
+    parent.join(format!(
+        ".ferry-tmp-{}-{}-{:08x}-{}",
+        std::process::id(),
+        n,
+        nanos,
+        name
+    ))
+}
+
+/// 删除一个路径（文件或目录），忽略错误。
+fn remove_path(path: &Path) {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        let _ = if meta.is_dir() && !meta.file_type().is_symlink() {
+            fs::remove_dir_all(path)
+        } else {
+            fs::remove_file(path)
+        };
+    }
+}
+
+/// `target` 是否等于 `source` 或在 `source` 之下（都先规范化）。
+fn is_same_or_inside(target: &Path, source: &Path) -> bool {
+    let target = normalize_path(target);
+    let source = normalize_path(source);
+    target == source || target.starts_with(&source)
+}
+
+/// `target` 是否是 `source` 的上级目录（替换它会连源一起删掉）。
+fn is_ancestor_of_source(target: &Path, source: &Path) -> bool {
+    let target = normalize_path(target);
+    let source = normalize_path(source);
+    target != source && source.starts_with(&target)
+}
+
+/// 独占改名：目标已存在时失败（`renamex_np(RENAME_EXCL)`）。
+fn rename_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        const RENAME_EXCL: u32 = 0x0000_0004;
+
+        let src = CString::new(from.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "路径含 NUL"))?;
+        let dst = CString::new(to.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "路径含 NUL"))?;
+        // SAFETY: 两个路径都是以 NUL 结尾的有效 C 字符串。
+        let rc = unsafe { renamex_np(src.as_ptr(), dst.as_ptr(), RENAME_EXCL) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // 没有 RENAME_EXCL 时退化为「先检查再改名」，仍有竞争窗口。
+        if fs::symlink_metadata(to).is_ok() {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "目标已存在"));
+        }
+        fs::rename(from, to)
+    }
+}
+
+/// 把 `staging` 换成 `target`：同卷用 RENAME_SWAP 原子交换，然后删掉换出来的旧目标。
+fn swap_in(staging: &Path, target: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        const RENAME_SWAP: u32 = 0x0000_0002;
+
+        let src = CString::new(staging.as_os_str().as_bytes())
+            .map_err(|_| "路径含 NUL".to_string())?;
+        let dst = CString::new(target.as_os_str().as_bytes())
+            .map_err(|_| "路径含 NUL".to_string())?;
+        // SAFETY: 两个路径都是以 NUL 结尾的有效 C 字符串。
+        let rc = unsafe { renamex_np(src.as_ptr(), dst.as_ptr(), RENAME_SWAP) };
+        if rc == 0 {
+            // 交换后 staging 这个名字下面是旧目标，删掉。
+            remove_path(staging);
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        // 只有 EXDEV / ENOTSUP 才退回「先删后改名」（新数据已写完，丢旧目标可接受）；
+        // 其他错误（如权限不足）保持旧目标原样不动。
+        let code = err.raw_os_error().unwrap_or(0);
+        if code != libc::EXDEV && code != libc::ENOTSUP {
+            return Err(format!("替换失败：{err}"));
+        }
+        remove_path(target);
+        fs::rename(staging, target).map_err(|e| format!("替换失败：{err} / {e}"))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        remove_path(target);
+        fs::rename(staging, target).map_err(|e| format!("替换失败：{e}"))
+    }
+}
+
+/// 复制目录本身的元数据（不递归）：权限、ACL、扩展属性（含访达标签）与修改时间。
+///
+/// 必须在子项都复制完之后再调用：源目录可能是 0555 只读，
+/// 先设权限再写子项会写不进去。
+fn copy_dir_metadata(source: &Path, target: &Path) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+
+        const COPYFILE_METADATA: u32 = 0b0111; // ACL | STAT | XATTR
+
+        let from = CString::new(source.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "路径含 NUL"))?;
+        let to = CString::new(target.as_os_str().as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "路径含 NUL"))?;
+        // SAFETY: 两个路径都是以 NUL 结尾的有效 C 字符串。
+        let rc = unsafe { copyfile(from.as_ptr(), to.as_ptr(), std::ptr::null_mut(), COPYFILE_METADATA) };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Ok(meta) = fs::metadata(source) {
+            let _ = fs::set_permissions(target, meta.permissions());
+        }
+    }
+
+    // copyfile 的 STAT 不一定带上修改时间，这里显式设一次（子项写完后再设）。
     if let Ok(meta) = fs::metadata(source) {
-        let _ = fs::set_permissions(target, meta.permissions());
+        if let Ok(modified) = meta.modified() {
+            if let Ok(file) = fs::File::open(target) {
+                let times = fs::FileTimes::new().set_modified(modified);
+                let _ = file.set_times(times);
+            }
+        }
     }
     Ok(())
 }
@@ -695,16 +894,6 @@ fn same_file(a: &Path, b: &Path) -> bool {
         (Ok(ma), Ok(mb)) => ma.dev() == mb.dev() && ma.ino() == mb.ino(),
         _ => false,
     }
-}
-
-fn remove_existing(path: &Path) -> Result<(), String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| format!("读取目标失败：{e}"))?;
-    let result = if meta.is_dir() && !meta.file_type().is_symlink() {
-        fs::remove_dir_all(path)
-    } else {
-        fs::remove_file(path)
-    };
-    result.map_err(|e| format!("删除已存在的目标失败：{e}"))
 }
 
 /// 「保留两者」用的新路径：`name.txt` → `name 2.txt` → `name 3.txt`。
@@ -1379,6 +1568,308 @@ mod tests {
         );
         assert!(matches!(outcome, OpOutcome::Done { .. }));
         assert!(dst_dir.join("s.txt").exists());
+    }
+
+
+    // MARK: - 数据安全（第一批）
+
+    /// 把文件夹复制到它自己的子目录里必须被拒绝，否则会无限递归。
+    #[test]
+    fn copy_directory_into_itself_is_rejected() {
+        let dir = tmp();
+        let src = dir.path().join("a");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("data.txt"), b"x").unwrap();
+        let inner = src.join("sub");
+        fs::create_dir(&inner).unwrap();
+
+        let rec = Recorder::new(ConflictChoice::Replace);
+        let outcome = TaskRunner::new().run(
+            &OpTask::Copy {
+                sources: vec![src.clone()],
+                destination: inner.clone(),
+            },
+            &rec,
+        );
+        match outcome {
+            OpOutcome::Failed(message) => assert!(
+                message.contains("它自己"),
+                "错误信息应说明不能复制到自身，实际：{message}"
+            ),
+            other => panic!("应拒绝复制到自身，实际 {other:?}"),
+        }
+        // 源目录没有被破坏。
+        assert!(src.join("data.txt").exists());
+        assert!(!inner.join("a").exists());
+    }
+
+    /// 把文件夹移动到它自己里面同样要拒绝。
+    #[test]
+    fn move_directory_into_itself_is_rejected() {
+        let dir = tmp();
+        let src = dir.path().join("a");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("data.txt"), b"x").unwrap();
+        let inner = src.join("sub");
+        fs::create_dir(&inner).unwrap();
+
+        let rec = Recorder::new(ConflictChoice::Replace);
+        let outcome = TaskRunner::new().run(
+            &OpTask::Move {
+                sources: vec![src.clone()],
+                destination: inner,
+            },
+            &rec,
+        );
+        assert!(matches!(outcome, OpOutcome::Failed(_)));
+        assert!(src.join("data.txt").exists(), "移动失败后源必须还在");
+    }
+
+    /// 目标等于源本身时也要拒绝（不是「跳过」，而是明确失败）。
+    #[test]
+    fn copy_directory_onto_itself_is_rejected() {
+        let dir = tmp();
+        let src = dir.path().join("a");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("data.txt"), b"x").unwrap();
+
+        let rec = Recorder::new(ConflictChoice::Replace);
+        let outcome = TaskRunner::new().run(
+            &OpTask::Copy {
+                sources: vec![src.clone()],
+                destination: src.clone(),
+            },
+            &rec,
+        );
+        assert!(matches!(outcome, OpOutcome::Failed(_)));
+        assert!(src.join("data.txt").exists());
+    }
+
+    /// 「替换」不能把源本身删掉：p/a/a/data.txt 把内层 a 移到 p 时，
+    /// 目标 p/a 是源的上级目录，删掉它就等于删掉源。
+    #[test]
+    fn replace_refuses_when_target_contains_source() {
+        let dir = tmp();
+        let outer = dir.path().join("a");
+        let inner = outer.join("a");
+        fs::create_dir_all(&inner).unwrap();
+        fs::write(inner.join("data.txt"), b"keep me").unwrap();
+
+        let rec = Recorder::new(ConflictChoice::Replace);
+        let outcome = TaskRunner::new().run(
+            &OpTask::Move {
+                sources: vec![inner.clone()],
+                destination: dir.path().to_path_buf(),
+            },
+            &rec,
+        );
+        assert!(
+            matches!(outcome, OpOutcome::Failed(_)),
+            "目标是源的上级目录时必须拒绝，实际 {outcome:?}"
+        );
+        assert!(
+            inner.join("data.txt").exists(),
+            "数据不能被删掉"
+        );
+    }
+
+    /// 替换失败时旧目标必须还在（不能先删后复制）。
+    #[test]
+    fn failed_replace_keeps_old_target() {
+        let dir = tmp();
+        let dst = dir.path().join("out");
+        fs::create_dir(&dst).unwrap();
+        fs::write(dst.join("f.txt"), b"old").unwrap();
+
+        // 源不存在 → 复制必然失败。
+        let rec = Recorder::new(ConflictChoice::Replace);
+        let outcome = TaskRunner::new().run(
+            &OpTask::Copy {
+                sources: vec![dir.path().join("missing.txt")],
+                destination: dst.clone(),
+            },
+            &rec,
+        );
+        assert!(matches!(outcome, OpOutcome::Failed(_)));
+        assert_eq!(
+            fs::read_to_string(dst.join("f.txt")).unwrap(),
+            "old",
+            "复制失败时旧目标不能被删掉"
+        );
+    }
+
+    /// 目录复制中途某个子项失败时，不能留下半截目标目录。
+    #[test]
+    fn failed_copy_leaves_no_partial_directory() {
+        let dir = tmp();
+        let src = dir.path().join("src");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("ok.txt"), b"fine").unwrap();
+        // 造一个读不了的子目录：目录权限 000。
+        let blocked = src.join("blocked");
+        fs::create_dir(&blocked).unwrap();
+        fs::write(blocked.join("secret.txt"), b"x").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let dst = dir.path().join("out");
+        let rec = Recorder::new(ConflictChoice::Replace);
+        let outcome = TaskRunner::new().run(
+            &OpTask::Copy {
+                sources: vec![src.clone()],
+                destination: dst.clone(),
+            },
+            &rec,
+        );
+        // 恢复权限，避免临时目录删不掉。
+        let _ = fs::set_permissions(&blocked, fs::Permissions::from_mode(0o755));
+
+        assert!(matches!(outcome, OpOutcome::Failed(_)), "应失败，实际 {outcome:?}");
+        assert!(!dst.exists(), "失败后不能留下半截目标目录");
+    }
+
+    /// 跨卷移动失败（源不存在）时目标不能留半截。
+    #[test]
+    fn failed_move_leaves_no_partial_target() {
+        let dir = tmp();
+        let dst = dir.path().join("out");
+        fs::create_dir(&dst).unwrap();
+        let rec = Recorder::new(ConflictChoice::Replace);
+        let outcome = TaskRunner::new().run(
+            &OpTask::Move {
+                sources: vec![dir.path().join("missing")],
+                destination: dst.clone(),
+            },
+            &rec,
+        );
+        assert!(matches!(outcome, OpOutcome::Failed(_)));
+        let left: Vec<_> = fs::read_dir(&dst).unwrap().filter_map(|e| e.ok()).collect();
+        assert!(left.is_empty(), "目标目录里不应有残留：{left:?}");
+    }
+
+    /// 取消复制后不能留下半截顶层目录（含大量子项）。
+    #[test]
+    fn cancel_leaves_no_partial_directory_tree() {
+        let dir = tmp();
+        let src = dir.path().join("tree");
+        let nested = src.join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        for i in 0..80 {
+            fs::write(nested.join(format!("f{i:03}.bin")), vec![0u8; 8192]).unwrap();
+        }
+        let dst = dir.path().join("out");
+        fs::create_dir(&dst).unwrap();
+
+        struct Canceller {
+            handle: Mutex<Option<TaskHandle>>,
+            calls: Mutex<u32>,
+        }
+        impl OpObserver for Canceller {
+            fn on_started(&self, _title: String, _total: u64) {}
+            fn on_progress(&self, _progress: OpProgress) {
+                let mut calls = self.calls.lock().unwrap();
+                *calls += 1;
+                // 进度回调被限频到 50 ms 一次，第一个回调就取消。
+                if *calls >= 1 {
+                    if let Some(handle) = self.handle.lock().unwrap().as_ref() {
+                        handle.cancel();
+                    }
+                }
+            }
+            fn on_conflict(&self, _source: String, _destination: String) -> ConflictChoice {
+                ConflictChoice::Replace
+            }
+            fn on_finished(&self, _outcome: OpOutcome) {}
+        }
+
+        let runner = TaskRunner::new();
+        let observer = Canceller {
+            handle: Mutex::new(Some(runner.handle())),
+            calls: Mutex::new(0),
+        };
+        let outcome = runner.run(
+            &OpTask::Copy {
+                sources: vec![src],
+                destination: dst.clone(),
+            },
+            &observer,
+        );
+        assert_eq!(outcome, OpOutcome::Cancelled);
+        assert!(!dst.join("tree").exists(), "取消后不能留下半截目录");
+    }
+
+    /// 只读目录（0555）也要能复制进去，且权限、修改时间要保留。
+    /// 独占改名：目标已存在时必须失败，且两个文件都原样保留。
+    #[test]
+    fn rename_exclusive_refuses_existing_target() {
+        let dir = tmp();
+        let a = dir.path().join("a.txt");
+        let b = dir.path().join("b.txt");
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        assert!(rename_exclusive(&a, &b).is_err(), "目标存在时 RENAME_EXCL 应失败");
+        assert_eq!(fs::read_to_string(&a).unwrap(), "a");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "b");
+
+        let c = dir.path().join("c.txt");
+        assert!(rename_exclusive(&a, &c).is_ok());
+        assert!(!a.exists());
+        assert!(c.exists());
+    }
+
+    #[test]
+    fn copies_readonly_directory_and_keeps_metadata() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp();
+        let src = dir.path().join("ro");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("inner.txt"), b"data").unwrap();
+        // 子目录也是只读，复现「先设 0555 再写子项」的失败场景。
+        let sub = src.join("sub");
+        fs::create_dir(&sub).unwrap();
+        fs::write(sub.join("deep.txt"), b"deep").unwrap();
+        fs::set_permissions(&sub, fs::Permissions::from_mode(0o555)).unwrap();
+        fs::set_permissions(&src, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let dst = dir.path().join("out");
+        fs::create_dir(&dst).unwrap();
+        let rec = Recorder::new(ConflictChoice::Replace);
+        let outcome = TaskRunner::new().run(
+            &OpTask::Copy {
+                sources: vec![src.clone()],
+                destination: dst.clone(),
+            },
+            &rec,
+        );
+
+        // 先把源改回可写，免得临时目录清不掉。
+        let _ = fs::set_permissions(&src, fs::Permissions::from_mode(0o755));
+        let _ = fs::set_permissions(&sub, fs::Permissions::from_mode(0o755));
+
+        assert!(
+            matches!(outcome, OpOutcome::Done { .. }),
+            "只读目录应能复制，实际 {outcome:?}"
+        );
+        let copied = dst.join("ro");
+        assert_eq!(fs::read_to_string(copied.join("inner.txt")).unwrap(), "data");
+        assert_eq!(
+            fs::read_to_string(copied.join("sub/deep.txt")).unwrap(),
+            "deep"
+        );
+        // 权限要跟源一致（0555）。
+        let mode = fs::metadata(&copied).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o555, "目录权限应保留");
+        // 修改时间也要保留（秒级精度足够）。
+        let src_time = fs::metadata(&src).unwrap().modified().unwrap();
+        let dst_time = fs::metadata(&copied).unwrap().modified().unwrap();
+        let delta = src_time
+            .duration_since(dst_time)
+            .or_else(|_| dst_time.duration_since(src_time))
+            .unwrap();
+        assert!(delta.as_secs() < 2, "修改时间应保留，差值 {:?}", delta);
+        // 清理：复制出来的目录是 0555，tempfile 删不掉，先改权限。
+        let _ = fs::set_permissions(&copied, fs::Permissions::from_mode(0o755));
+        let _ = fs::set_permissions(copied.join("sub"), fs::Permissions::from_mode(0o755));
     }
 
     #[test]
