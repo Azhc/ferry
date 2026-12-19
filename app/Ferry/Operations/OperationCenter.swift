@@ -13,12 +13,22 @@ struct OperationItem: Identifiable {
     }
 
     let id = UUID()
+    /// Rust 侧的任务 ID（`submit` 的返回值），回调靠它对应。
+    var taskID: UInt64 = 0
     var title: String
     var doneBytes: UInt64 = 0
     var totalBytes: UInt64 = 0
     var current: String = ""
     var bytesPerSecond: UInt64 = 0
     var state: State = .running
+    /// 额外说明（例如「冲突已自动跳过」）。
+    var note: String?
+
+    /// 按最近速度估算的剩余秒数（速度为 0 时返回 nil）。
+    var estimatedSecondsRemaining: Double? {
+        guard bytesPerSecond > 0, totalBytes > doneBytes else { return nil }
+        return Double(totalBytes - doneBytes) / Double(bytesPerSecond)
+    }
 
     var fraction: Double {
         guard totalBytes > 0 else { return state.isTerminal ? 1 : 0 }
@@ -89,6 +99,16 @@ final class OperationCenter: ObservableObject {
         queue?.cancelCurrent()
     }
 
+    /// 取消指定任务（排队中的也能取消）。
+    func cancel(taskID: UInt64) {
+        queue?.cancel(taskId: taskID)
+        if let index = items.firstIndex(where: { $0.taskID == taskID }),
+           !items[index].isFinished {
+            items[index].state = .cancelled
+            hasActiveWork = items.contains { !$0.isFinished }
+        }
+    }
+
     func pauseCurrent() {
         queue?.pause()
     }
@@ -103,37 +123,42 @@ final class OperationCenter: ObservableObject {
     }
 
     private func submit(_ task: FfiOpTask, title: String) {
-        items.append(OperationItem(title: title))
+        let taskID = queue?.submit(task: task) ?? 0
+        items.append(OperationItem(taskID: taskID, title: title))
         hasActiveWork = true
-        queue?.submit(task: task)
     }
 
     // MARK: - 回调
 
     private func handle(_ event: OperationEvent) {
         switch event {
-        case .started(let title, let total):
-            if let index = lastRunningIndex() {
+        case .started(let taskID, let title, let total):
+            if let index = index(of: taskID) {
                 items[index].title = title
                 items[index].totalBytes = total
             } else {
-                items.append(OperationItem(title: title, totalBytes: total))
+                items.append(OperationItem(taskID: taskID, title: title, totalBytes: total))
             }
             hasActiveWork = true
 
-        case .progress(let progress):
-            guard let index = lastRunningIndex() else { return }
+        case .progress(let taskID, let progress):
+            guard let index = index(of: taskID) else { return }
             items[index].doneBytes = progress.doneBytes
             items[index].totalBytes = progress.totalBytes
             items[index].current = progress.current
             items[index].bytesPerSecond = progress.bytesPerSecond
 
-        case .conflict(let source, let destination, let reply):
-            let choice = askConflict(source: source, destination: destination)
+        case .conflict(let taskID, let source, let destination, let reply):
+            let choice = askConflict(taskID: taskID, source: source, destination: destination)
             reply(choice)
 
-        case .finished(let outcome):
-            guard let index = lastRunningIndex() else { return }
+        case .note(let taskID, let text):
+            if let index = index(of: taskID) {
+                items[index].note = text
+            }
+
+        case .finished(let taskID, let outcome):
+            guard let index = index(of: taskID) else { return }
             switch outcome {
             case .done(let copied, let skipped):
                 items[index].state = .done(copied: copied, skipped: skipped)
@@ -147,14 +172,18 @@ final class OperationCenter: ObservableObject {
         }
     }
 
-    private func lastRunningIndex() -> Int? {
-        items.lastIndex { !$0.isFinished }
+    private func index(of taskID: UInt64) -> Int? {
+        items.firstIndex { $0.taskID == taskID }
     }
 
     /// 同步弹冲突对话框（Rust 在后台线程等这个返回值）。
     ///
-    /// 注意：这里必须用 `runModal()`，不能用异步回调，否则 Rust 侧无法返回选择。
-    private func askConflict(source: String, destination: String) -> FfiConflictChoice {
+    /// 用 `runModal()`：Rust 侧必须同步拿到选择，异步回调做不到。
+    /// 超时（5 分钟）时自动按「跳过」处理，并在进度面板写明。
+    private func askConflict(taskID: UInt64, source: String, destination: String) -> FfiConflictChoice {
+        if let index = index(of: taskID) {
+            items[index].note = nil
+        }
         let alert = NSAlert()
         alert.messageText = "「\((destination as NSString).lastPathComponent)」已存在"
         alert.informativeText = "目标文件夹中已经有同名项目。要如何处理？\n\n来源：\(source)"
@@ -184,10 +213,17 @@ final class OperationCenter: ObservableObject {
 
 /// Rust 回调事件。
 enum OperationEvent: Sendable {
-    case started(String, UInt64)
-    case progress(FfiOpProgress)
-    case conflict(source: String, destination: String, reply: @Sendable (FfiConflictChoice) -> Void)
-    case finished(FfiOpOutcome)
+    case started(taskID: UInt64, title: String, totalBytes: UInt64)
+    case progress(taskID: UInt64, progress: FfiOpProgress)
+    case conflict(
+        taskID: UInt64,
+        source: String,
+        destination: String,
+        reply: @Sendable (FfiConflictChoice) -> Void
+    )
+    case finished(taskID: UInt64, outcome: FfiOpOutcome)
+    /// 给某个任务的进度面板加一行说明。
+    case note(taskID: UInt64, text: String)
 }
 
 /// 把 UniFFI 的 `OpObserver` 回调转成事件，并切回主线程。
@@ -207,32 +243,41 @@ final class OperationObserverBox: OpObserver, @unchecked Sendable {
         return handler
     }
 
-    func onStarted(title: String, totalBytes: UInt64) {
-        current?(.started(title, totalBytes))
+    func onStarted(taskId: UInt64, title: String, totalBytes: UInt64) {
+        current?(.started(taskID: taskId, title: title, totalBytes: totalBytes))
     }
 
-    func onProgress(progress: FfiOpProgress) {
-        current?(.progress(progress))
+    func onProgress(taskId: UInt64, progress: FfiOpProgress) {
+        current?(.progress(taskID: taskId, progress: progress))
     }
 
     /// 冲突询问必须同步返回，所以这里用信号量等主线程弹完对话框。
-    func onConflict(source: String, destination: String) -> FfiConflictChoice {
+    func onConflict(taskId: UInt64, source: String, destination: String) -> FfiConflictChoice {
         guard let handler = current else { return .skip }
         let semaphore = DispatchSemaphore(value: 0)
         let box = ChoiceBox()
-        handler(.conflict(source: source, destination: destination) { choice in
+        handler(.conflict(
+            taskID: taskId,
+            source: source,
+            destination: destination
+        ) { choice in
             box.set(choice)
             semaphore.signal()
         })
         // 给用户 5 分钟处理冲突，超时按跳过处理，避免永久卡住队列。
         if semaphore.wait(timeout: .now() + 300) == .timedOut {
+            // 在进度面板写明「已自动跳过」，否则用户会以为文件被悄悄丢了。
+            handler(.note(
+                taskID: taskId,
+                text: "冲突对话框超时，已自动跳过「\((destination as NSString).lastPathComponent)」"
+            ))
             return .skip
         }
         return box.get()
     }
 
-    func onFinished(outcome: FfiOpOutcome) {
-        current?(.finished(outcome))
+    func onFinished(taskId: UInt64, outcome: FfiOpOutcome) {
+        current?(.finished(taskID: taskId, outcome: outcome))
     }
 }
 

@@ -1206,6 +1206,80 @@ mod tests {
         assert_eq!(preview[0].new_name, "keep.txt");
     }
 
+    /// 队列：submit 返回任务 ID，回调都带同一个 ID；排队中的任务能直接取消。
+    #[test]
+    fn operation_queue_reports_task_ids_and_cancels_queued() {
+        #[derive(Default)]
+        struct IdRecorder {
+            started: Mutex<Vec<(u64, String)>>,
+            finished: Mutex<Vec<(u64, FfiOpOutcome)>>,
+        }
+        impl OpObserver for IdRecorder {
+            fn on_started(&self, task_id: u64, title: String, _total: u64) {
+                self.started.lock().unwrap().push((task_id, title));
+            }
+            fn on_progress(&self, _task_id: u64, _progress: FfiOpProgress) {}
+            fn on_conflict(
+                &self,
+                _task_id: u64,
+                _source: String,
+                _destination: String,
+            ) -> FfiConflictChoice {
+                FfiConflictChoice::Replace
+            }
+            fn on_finished(&self, task_id: u64, outcome: FfiOpOutcome) {
+                self.finished.lock().unwrap().push((task_id, outcome));
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let rec = Arc::new(IdRecorder::default());
+        let queue = OperationQueue::new(Arc::clone(&rec) as Arc<dyn OpObserver>);
+
+        // 造一个稍大的复制任务，保证第二个任务一定还在排队。
+        let src_dir = dir.path().join("many");
+        std::fs::create_dir(&src_dir).unwrap();
+        for i in 0..300 {
+            std::fs::write(src_dir.join(format!("f{i:03}.bin")), vec![0u8; 65536]).unwrap();
+        }
+        let dst1 = dir.path().join("out1");
+        std::fs::create_dir(&dst1).unwrap();
+        let dst2 = dir.path().join("out2");
+        std::fs::create_dir(&dst2).unwrap();
+
+        let first = queue.submit(FfiOpTask::Copy {
+            sources: vec![src_dir.to_string_lossy().into_owned()],
+            destination: dst1.to_string_lossy().into_owned(),
+        });
+        let second = queue.submit(FfiOpTask::Copy {
+            sources: vec![dir.path().join("none").to_string_lossy().into_owned()],
+            destination: dst2.to_string_lossy().into_owned(),
+        });
+        assert_ne!(first, second, "每个任务要有独立 ID");
+
+        // 取消第二个（还在排队），它应该直接以 Cancelled 结束且不产生副作用。
+        queue.cancel(second);
+
+        assert!(
+            wait_until(|| rec.finished.lock().unwrap().len() >= 2),
+            "两个任务都应有结束回调"
+        );
+        let finished = rec.finished.lock().unwrap().clone();
+        let first_outcome = finished.iter().find(|(id, _)| *id == first).map(|(_, o)| o.clone());
+        let second_outcome = finished.iter().find(|(id, _)| *id == second).map(|(_, o)| o.clone());
+        assert!(
+            matches!(first_outcome, Some(FfiOpOutcome::Done { .. })),
+            "第一个任务应完成，实际 {first_outcome:?}"
+        );
+        assert!(
+            matches!(second_outcome, Some(FfiOpOutcome::Cancelled)),
+            "排队中被取消的任务应返回 Cancelled，实际 {second_outcome:?}"
+        );
+        // 第一个任务的结果还在。
+        assert!(dst1.join("many").exists());
+        assert!(!dst2.join("none").exists());
+    }
+
     #[derive(Default)]
     struct SizeRecorder {
         sizes: Mutex<Vec<(String, u64)>>,
@@ -1310,14 +1384,14 @@ mod tests {
             started: StdMutex<Vec<String>>,
         }
         impl OpObserver for OpRec {
-            fn on_started(&self, title: String, _total_bytes: u64) {
+            fn on_started(&self, _task_id: u64, title: String, _total_bytes: u64) {
                 self.started.lock().unwrap().push(title);
             }
-            fn on_progress(&self, _progress: FfiOpProgress) {}
-            fn on_conflict(&self, _source: String, _destination: String) -> FfiConflictChoice {
+            fn on_progress(&self, _task_id: u64, _progress: FfiOpProgress) {}
+            fn on_conflict(&self, _task_id: u64, _source: String, _destination: String) -> FfiConflictChoice {
                 FfiConflictChoice::Replace
             }
-            fn on_finished(&self, outcome: FfiOpOutcome) {
+            fn on_finished(&self, _task_id: u64, outcome: FfiOpOutcome) {
                 *self.finished.lock().unwrap() = Some(outcome);
             }
         }
@@ -1479,25 +1553,27 @@ impl From<FfiOpTask> for OpTask {
 /// 由 Swift 实现，Rust 在后台线程调用。
 #[uniffi::export(with_foreign)]
 pub trait OpObserver: Send + Sync {
-    fn on_started(&self, title: String, total_bytes: u64);
-    fn on_progress(&self, progress: FfiOpProgress);
+    /// 任务开始。`task_id` 由 `submit` 返回，界面用它把回调对应到具体条目。
+    fn on_started(&self, task_id: u64, title: String, total_bytes: u64);
+    fn on_progress(&self, task_id: u64, progress: FfiOpProgress);
     /// 同名冲突，必须同步返回选择。
-    fn on_conflict(&self, source: String, destination: String) -> FfiConflictChoice;
-    fn on_finished(&self, outcome: FfiOpOutcome);
+    fn on_conflict(&self, task_id: u64, source: String, destination: String) -> FfiConflictChoice;
+    fn on_finished(&self, task_id: u64, outcome: FfiOpOutcome);
 }
 
 /// 把 fm-core 的回调转成 FFI 版本。
 struct ObserverAdapter {
     inner: Arc<dyn OpObserver>,
+    task_id: u64,
 }
 
 impl fm_core::OpObserver for ObserverAdapter {
     fn on_started(&self, title: String, total_bytes: u64) {
-        self.inner.on_started(title, total_bytes);
+        self.inner.on_started(self.task_id, title, total_bytes);
     }
 
     fn on_progress(&self, progress: OpProgress) {
-        self.inner.on_progress(FfiOpProgress {
+        self.inner.on_progress(self.task_id, FfiOpProgress {
             done_bytes: progress.done_bytes,
             total_bytes: progress.total_bytes,
             current: progress.current,
@@ -1507,7 +1583,7 @@ impl fm_core::OpObserver for ObserverAdapter {
 
     fn on_conflict(&self, source: String, destination: String) -> ConflictChoice {
         self.inner
-            .on_conflict(source, destination)
+            .on_conflict(self.task_id, source, destination)
             .into()
     }
 
@@ -1517,20 +1593,28 @@ impl fm_core::OpObserver for ObserverAdapter {
             OpOutcome::Cancelled => FfiOpOutcome::Cancelled,
             OpOutcome::Failed(message) => FfiOpOutcome::Failed { message },
         };
-        self.inner.on_finished(ffi);
+        self.inner.on_finished(self.task_id, ffi);
     }
 }
 
 struct Job {
+    id: u64,
     task: OpTask,
 }
+
+/// 正在执行的任务：任务 ID 与它的控制句柄。
+type RunningTask = (u64, Arc<TaskHandle>);
 
 /// 文件操作队列：单线程顺序执行任务。
 #[derive(uniffi::Object)]
 pub struct OperationQueue {
     sender: Mutex<Option<Sender<Job>>>,
-    current: Arc<Mutex<Option<Arc<TaskHandle>>>>,
+    current: Arc<Mutex<Option<RunningTask>>>,
     pending: Arc<AtomicU64>,
+    /// 下一个任务的 ID（从 1 开始）。
+    next_id: Arc<AtomicU64>,
+    /// 已请求取消、但还在排队的任务 ID。
+    cancelled: Arc<Mutex<std::collections::HashSet<u64>>>,
 }
 
 #[uniffi::export]
@@ -1539,23 +1623,40 @@ impl OperationQueue {
     #[uniffi::constructor]
     pub fn new(observer: Arc<dyn OpObserver>) -> Arc<Self> {
         let (tx, rx) = mpsc::channel::<Job>();
-        let current: Arc<Mutex<Option<Arc<TaskHandle>>>> = Arc::new(Mutex::new(None));
+        let current: Arc<Mutex<Option<RunningTask>>> = Arc::new(Mutex::new(None));
         let pending = Arc::new(AtomicU64::new(0));
+        let cancelled: Arc<Mutex<std::collections::HashSet<u64>>> =
+            Arc::new(Mutex::new(std::collections::HashSet::new()));
 
         let current_bg = Arc::clone(&current);
         let pending_bg = Arc::clone(&pending);
-        let adapter = Arc::new(ObserverAdapter { inner: observer });
+        let cancelled_bg = Arc::clone(&cancelled);
 
         std::thread::Builder::new()
             .name("fm-ops".to_string())
             .spawn(move || {
                 while let Ok(job) = rx.recv() {
+                    // 排队期间被取消的任务直接跳过，不碰磁盘。
+                    let was_cancelled = cancelled_bg
+                        .lock()
+                        .map(|mut set| set.remove(&job.id))
+                        .unwrap_or(false);
+                    if was_cancelled {
+                        observer.on_finished(job.id, FfiOpOutcome::Cancelled);
+                        pending_bg.fetch_sub(1, Ordering::SeqCst);
+                        continue;
+                    }
+
                     let runner = TaskRunner::new();
                     let handle = Arc::new(runner.handle());
                     if let Ok(mut slot) = current_bg.lock() {
-                        *slot = Some(Arc::clone(&handle));
+                        *slot = Some((job.id, Arc::clone(&handle)));
                     }
-                    let _ = runner.run(&job.task, adapter.as_ref());
+                    let adapter = ObserverAdapter {
+                        inner: Arc::clone(&observer),
+                        task_id: job.id,
+                    };
+                    let _ = runner.run(&job.task, &adapter);
                     if let Ok(mut slot) = current_bg.lock() {
                         *slot = None;
                     }
@@ -1568,16 +1669,44 @@ impl OperationQueue {
             sender: Mutex::new(Some(tx)),
             current,
             pending,
+            next_id: Arc::new(AtomicU64::new(1)),
+            cancelled,
         })
     }
 
-    /// 排入一个任务。立即返回，执行在后台线程。
-    pub fn submit(&self, task: FfiOpTask) {
-        let job = Job { task: task.into() };
+    /// 排入一个任务，返回任务 ID（回调里都会带它）。
+    ///
+    /// 立即返回，执行在后台线程。
+    pub fn submit(&self, task: FfiOpTask) -> u64 {
+        let id = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let job = Job {
+            id,
+            task: task.into(),
+        };
         let guard = self.sender.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(tx) = guard.as_ref() {
             self.pending.fetch_add(1, Ordering::SeqCst);
             let _ = tx.send(job);
+        }
+        id
+    }
+
+    /// 取消指定任务：正在执行的立刻停，还在排队的直接丢弃。
+    pub fn cancel(&self, task_id: u64) {
+        let running = self
+            .current
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(|(id, handle)| (*id, Arc::clone(handle))));
+        if let Some((id, handle)) = running {
+            if id == task_id {
+                handle.cancel();
+                return;
+            }
+        }
+        // 不在执行中：记为排队取消，轮到它时直接跳过。
+        if let Ok(mut set) = self.cancelled.lock() {
+            set.insert(task_id);
         }
     }
 
@@ -1602,6 +1731,15 @@ impl OperationQueue {
         }
     }
 
+    /// 正在执行的任务 ID（没有则为 0）。
+    pub fn current_task_id(&self) -> u64 {
+        self.current
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(|(id, _)| *id))
+            .unwrap_or(0)
+    }
+
     /// 还在排队的任务数（含正在执行的）。
     pub fn pending_count(&self) -> u64 {
         self.pending.load(Ordering::SeqCst)
@@ -1613,7 +1751,7 @@ impl OperationQueue {
         self.current
             .lock()
             .ok()
-            .and_then(|slot| slot.as_ref().map(Arc::clone))
+            .and_then(|slot| slot.as_ref().map(|(_, handle)| Arc::clone(handle)))
     }
 }
 
