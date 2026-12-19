@@ -21,6 +21,7 @@ final class FileListController: NSObject {
     private var onCopy: (([FileRow]) -> Void)?
     private var onCut: (([FileRow]) -> Void)?
     private var onPaste: (() -> Void)?
+    private var onMoveHere: (() -> Void)?
     private var onRename: ((FileRow, String) -> Void)?
     private var onTrash: (([FileRow]) -> Void)?
     private var onDeletePermanently: (([FileRow]) -> Void)?
@@ -49,6 +50,8 @@ final class FileListController: NSObject {
     private var onDropFiles: (([String], String, Bool) -> Void)?
     /// 监听标签变化，刷新可见行的色点。
     private var tagObserver: NSObjectProtocol?
+    private var clipboardObserver: NSObjectProtocol?
+    private var iconObserver: NSObjectProtocol?
 
     private static let columns: [(id: String, title: String, width: CGFloat)] = [
         ("name", "名称", 320),
@@ -68,12 +71,34 @@ final class FileListController: NSObject {
                 self?.reloadVisibleTags()
             }
         }
+        // 软件包图标在后台取到后重画可见行。
+        iconObserver = NotificationCenter.default.addObserver(
+            forName: IconCache.didLoadIcon, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.reloadVisibleRows()
+            }
+        }
+        // 剪贴板变化时刷新可见行，让被剪切的行立刻变淡。
+        clipboardObserver = NotificationCenter.default.addObserver(
+            forName: Clipboard.didChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.reloadVisibleRows()
+            }
+        }
         FileListRegistry.shared.register(self)
     }
 
     deinit {
         if let tagObserver {
             NotificationCenter.default.removeObserver(tagObserver)
+        }
+        if let clipboardObserver {
+            NotificationCenter.default.removeObserver(clipboardObserver)
+        }
+        if let iconObserver {
+            NotificationCenter.default.removeObserver(iconObserver)
         }
     }
 
@@ -121,6 +146,7 @@ final class FileListController: NSObject {
         tableView.onCopy = { [weak self] in self?.performCopy() }
         tableView.onCut = { [weak self] in self?.performCut() }
         tableView.onPaste = { [weak self] in self?.performPaste() }
+        tableView.onMoveHere = { [weak self] in self?.performMoveHere() }
 
         // 阶段 6：拖拽。列表既能拖出（Finder/桌面），也能接收拖入。
         tableView.registerForDraggedTypes([.fileURL])
@@ -184,6 +210,7 @@ final class FileListController: NSObject {
         onCopy: (([FileRow]) -> Void)? = nil,
         onCut: (([FileRow]) -> Void)? = nil,
         onPaste: (() -> Void)? = nil,
+        onMoveHere: (() -> Void)? = nil,
         onRename: ((FileRow, String) -> Void)? = nil,
         onTrash: (([FileRow]) -> Void)? = nil,
         onDeletePermanently: (([FileRow]) -> Void)? = nil,
@@ -199,6 +226,7 @@ final class FileListController: NSObject {
         self.onCopy = onCopy
         self.onCut = onCut
         self.onPaste = onPaste
+        self.onMoveHere = onMoveHere
         self.onRename = onRename
         self.onTrash = onTrash
         self.onDeletePermanently = onDeletePermanently
@@ -604,6 +632,9 @@ final class FileListController: NSObject {
     func performCut() { onCut?(selectedRows) }
     /// 菜单命令用：粘贴。
     func performPaste() { onPaste?() }
+
+    /// ⌘⌥V 移动粘贴。
+    func performMoveHere() { onMoveHere?() }
     /// 菜单命令用：移到废纸篓。
     func performTrash() { onTrash?(selectedRows) }
     /// 菜单命令用：永久删除。
@@ -683,6 +714,15 @@ final class FileListController: NSObject {
     }
 
     /// 标签缓存更新后重画可见行。
+    /// 重画可见行（剪贴板变化、行透明度变化时用）。
+    func reloadVisibleRows() {
+        let rows = tableView.rows(in: tableView.visibleRect)
+        guard rows.length > 0 else { return }
+        let indexes = IndexSet(integersIn: rows.lowerBound..<rows.upperBound)
+        let columns = IndexSet(integersIn: 0..<max(tableView.numberOfColumns, 0))
+        tableView.reloadData(forRowIndexes: indexes, columnIndexes: columns)
+    }
+
     func reloadVisibleTags() {
         let visible = tableView.rows(in: tableView.visibleRect)
         guard visible.length > 0 else { return }
@@ -798,7 +838,15 @@ extension FileListController: NSTableViewDelegate {
     }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        FileRowView(isAlternate: row % 2 == 1)
+        let view = FileRowView(isAlternate: row % 2 == 1)
+        // 被剪切、还没粘贴的行画淡，跟 Finder 一致。
+        let cutPaths = Clipboard.shared.cutPaths
+        if let entry = loader?.row(at: row), cutPaths.contains(entry.path) {
+            view.alphaValue = 0.5
+        } else {
+            view.alphaValue = 1
+        }
+        return view
     }
 
     // MARK: - 阶段 6：拖出
@@ -915,6 +963,15 @@ extension FileListController: NSTableViewDelegate {
         cell.textField = textField
 
         if identifier.rawValue == "name" {
+            // iCloud 云朵图标：占位文件（内容在云端）在名字前显示。
+            let cloud = NSImageView()
+            cloud.translatesAutoresizingMaskIntoConstraints = false
+            cloud.identifier = NSUserInterfaceItemIdentifier("cloudIcon")
+            cloud.imageScaling = .scaleProportionallyDown
+            cloud.image = NSImage(systemSymbolName: "icloud.and.arrow.down", accessibilityDescription: "在 iCloud 中")
+            cloud.isHidden = true
+            cell.addSubview(cloud)
+
             // 访达标签色点：8×8，没有标签时透明但仍占位（避免文字跳动）。
             let dot = NSView()
             dot.translatesAutoresizingMaskIntoConstraints = false
@@ -939,7 +996,11 @@ extension FileListController: NSTableViewDelegate {
                 imageView.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
                 imageView.widthAnchor.constraint(equalToConstant: 16),
                 imageView.heightAnchor.constraint(equalToConstant: 16),
-                textField.leadingAnchor.constraint(equalTo: imageView.trailingAnchor, constant: 6),
+                cloud.leadingAnchor.constraint(equalTo: imageView.trailingAnchor, constant: 4),
+                cloud.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                cloud.widthAnchor.constraint(equalToConstant: 14),
+                cloud.heightAnchor.constraint(equalToConstant: 14),
+                textField.leadingAnchor.constraint(equalTo: cloud.trailingAnchor, constant: 4),
                 textField.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
                 textField.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
             ])
@@ -994,6 +1055,7 @@ final class FileListTableView: NSTableView {
     var onCopy: (() -> Void)?
     var onCut: (() -> Void)?
     var onPaste: (() -> Void)?
+    var onMoveHere: (() -> Void)?
     /// Quick Look：这三个是 NSObject 的 informal 方法，
     /// 面板沿响应链找到表格，表格再转发给 QuickLookPanelController。
     var acceptsPreviewControl: (() -> Bool)?
@@ -1025,6 +1087,13 @@ final class FileListTableView: NSTableView {
 
     @objc func cut(_ sender: Any?) {
         onCut?()
+    }
+
+    /// ⌘⌥V：移动粘贴（不管剪贴板里是复制还是剪切）。
+    ///
+    /// 实际的粘贴在包装层（`FileListView`）里，通过回调转出去。
+    @objc func moveHere(_ sender: Any?) {
+        onMoveHere?()
     }
 
     @objc func paste(_ sender: Any?) {
@@ -1128,6 +1197,7 @@ struct FileListView: NSViewRepresentable {
                 browser.setClipboard(rows.map(\.path), cut: true)
             },
             onPaste: { paste() },
+            onMoveHere: { paste(forceMove: true) },
             onRename: { row, newName in
                 // 重命名前按路径复核一次，避免改到别的文件。
                 DispatchQueue.global(qos: .userInitiated).async {
@@ -1161,18 +1231,25 @@ struct FileListView: NSViewRepresentable {
 
     // MARK: - 操作
 
-    private func paste() {
-        let targets = browser.clipboard
-        NSLog("Ferry paste: clipboard=%d cut=%@ dest=%@", targets.count, browser.isCut ? "y" : "n", browser.currentPath)
+    /// 粘贴。`forceMove` 为真表示 ⌘⌥V（无论剪贴板是复制还是剪切都移动）。
+    private func paste(forceMove: Bool = false) {
+        let targets = Clipboard.shared.pasteboardPaths()
+        NSLog("Ferry paste: clipboard=%d cut=%@ forceMove=%@ dest=%@",
+              targets.count, Clipboard.shared.isCut ? "y" : "n",
+              forceMove ? "y" : "n", browser.currentPath)
         guard !targets.isEmpty else { return }
         let destination = browser.currentPath
-        if browser.isCut {
+        let moving = forceMove || Clipboard.shared.isCut
+        if moving {
             operations.move(targets, to: destination)
-            browser.clearClipboard()
         } else {
             operations.copy(targets, to: destination)
         }
-        // 刷新交给 FSEvents：目录内容变化会自动增量更新，不再定时重开目录。
+        // 移动成功后剪贴板就空了；复制则保留，可以继续粘贴到别处。
+        // 这里在发起时就清：Rust 侧失败时用户还能重新复制一次。
+        if moving {
+            Clipboard.shared.clear()
+        }
     }
 
     /// 操作前按路径复核：文件可能已被别的程序删掉或改名。

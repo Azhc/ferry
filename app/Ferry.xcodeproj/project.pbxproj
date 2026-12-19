@@ -21,6 +21,7 @@
 		1A0000000000000000000047 /* OperationCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000037 /* OperationCenter.swift */; };
 		1A0000000000000000000048 /* ProgressPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000038 /* ProgressPanel.swift */; };
 		1A000000000000000000004A /* TrashUndo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000000000000000000003A /* TrashUndo.swift */; };
+		1A000000000000000000006E /* Clipboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000000000000000000006D /* Clipboard.swift */; };
 		1A000000000000000000006A /* FullDiskAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000069 /* FullDiskAccess.swift */; };
 		1A000000000000000000006C /* FullDiskAccessBanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000000000000000000006B /* FullDiskAccessBanner.swift */; };
 		1A0000000000000000000068 /* IconGridView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000067 /* IconGridView.swift */; };
@@ -59,6 +60,7 @@
 		1A0000000000000000000039 /* FileListRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileListRegistry.swift; sourceTree = "<group>"; };
 		1A000000000000000000004B /* TagStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TagStore.swift; sourceTree = "<group>"; };
 		1A000000000000000000004C /* ViewSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewSettings.swift; sourceTree = "<group>"; };
+		1A000000000000000000006D /* Clipboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Clipboard.swift; sourceTree = "<group>"; };
 		1A0000000000000000000069 /* FullDiskAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FullDiskAccess.swift; sourceTree = "<group>"; };
 		1A000000000000000000006B /* FullDiskAccessBanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FullDiskAccessBanner.swift; sourceTree = "<group>"; };
 		1A0000000000000000000060 /* SearchStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SearchStore.swift; sourceTree = "<group>"; };
@@ -174,6 +176,7 @@
 				1A000000000000000000005C /* FolderSizeStore.swift */,
 				1A0000000000000000000060 /* SearchStore.swift */,
 				1A0000000000000000000069 /* FullDiskAccess.swift */,
+				1A000000000000000000006D /* Clipboard.swift */,
 				1A000000000000000000006B /* FullDiskAccessBanner.swift */,
 			);
 			path = Services;
@@ -333,6 +336,7 @@
 				1A000000000000000000005D /* FolderSizeStore.swift in Sources */,
 				1A0000000000000000000062 /* SearchStore.swift in Sources */,
 				1A000000000000000000006A /* FullDiskAccess.swift in Sources */,
+				1A000000000000000000006E /* Clipboard.swift in Sources */,
 				1A000000000000000000006C /* FullDiskAccessBanner.swift in Sources */,
 				1A0000000000000000000063 /* SearchSheet.swift in Sources */,
 				1A0000000000000000000066 /* BatchRenameSheet.swift in Sources */,

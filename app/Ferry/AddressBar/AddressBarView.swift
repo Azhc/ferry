@@ -159,9 +159,24 @@ struct AddressBarView: View {
     private func cycleCompletion() {
         if completions.isEmpty {
             // 第一次按 Tab 才向 Rust 要候选（避免每次按键都读盘）。
-            completions = completePath(input: inputText, cwd: browser.currentPath, limit: 50)
-            completionIndex = -1
+            // 读目录是磁盘访问，放到后台队列，回来后再填。
+            let input = inputText
+            let cwd = browser.currentPath
+            DispatchQueue.global(qos: .userInitiated).async {
+                let paths = completePath(input: input, cwd: cwd, limit: 50)
+                DispatchQueue.main.async {
+                    completions = paths
+                    completionIndex = -1
+                    advanceCompletion()
+                }
+            }
+            return
         }
+        advanceCompletion()
+    }
+
+    /// 在候选里前进一格并填进输入框。
+    private func advanceCompletion() {
         guard !completions.isEmpty else { return }
         completionIndex = (completionIndex + 1) % completions.count
         inputText = completions[completionIndex]

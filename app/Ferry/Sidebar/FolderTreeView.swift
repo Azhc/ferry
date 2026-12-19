@@ -109,16 +109,27 @@ final class FolderTreeController: NSObject {
 
     private func makeNode(path: String) -> TreeNode? {
         if let existing = nodeIndex[path] { return existing }
-        guard FileManager.default.fileExists(atPath: path) else { return nil }
+        // 只建节点，不做 `fileExists`：那是磁盘访问，主线程不能碰。
+        // 路径不存在时展开后自然没有子项。
         let node = TreeNode(path: path, title: (path as NSString).lastPathComponent)
         nodeIndex[path] = node
         return node
     }
 
+    /// 展开节点：读子目录是磁盘访问，放到后台队列，读完回主线程填树。
     private func loadChildren(_ node: TreeNode) {
         guard !node.childrenLoaded else { return }
         node.childrenLoaded = true
-        let paths = listSubdirectories(path: node.path, limit: 500)
+        let path = node.path
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let paths = listSubdirectories(path: path, limit: 500)
+            DispatchQueue.main.async {
+                self?.applyChildren(paths, to: node)
+            }
+        }
+    }
+
+    private func applyChildren(_ paths: [String], to node: TreeNode) {
         node.children = paths.compactMap { childPath in
             if let existing = nodeIndex[childPath] {
                 existing.parent = node

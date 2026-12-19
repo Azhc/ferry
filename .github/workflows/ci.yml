@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: 测试与构建
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust 目标
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: 缓存 cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            core/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('core/Cargo.lock') }}
+
+      - name: cargo test
+        run: cd core && cargo test --workspace
+
+      - name: cargo clippy
+        run: cd core && cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: 生成 UniFFI 绑定与静态库
+        run: ./scripts/build-rust.sh
+
+      - name: xcodebuild
+        run: |
+          xcodebuild -project app/Ferry.xcodeproj -scheme Ferry \
+            -configuration Debug build

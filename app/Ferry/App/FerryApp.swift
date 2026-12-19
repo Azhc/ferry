@@ -22,11 +22,6 @@ struct FerryApp: App {
                 Button("关闭标签") { FocusedValuesBridge.shared.closeTab?() }
                     .keyboardShortcut("w", modifiers: .command)
             }
-            CommandGroup(replacing: .undoRedo) {
-                Button("撤销删除") { FocusedValuesBridge.shared.undoTrash?() }
-                    .keyboardShortcut("z", modifiers: .command)
-                    .disabled(!TrashUndo.shared.canUndo)
-            }
             CommandMenu("显示") {
                 Button(ViewSettings.shared.showHidden ? "隐藏隐藏文件" : "显示隐藏文件") {
                     ViewSettings.shared.showHidden.toggle()
@@ -44,6 +39,9 @@ struct FerryApp: App {
                 Button("取消计算文件夹大小") { FolderSizeStore.shared.cancel() }
             }
             CommandMenu("编辑") {
+                Button("移动到此处") { FileListRegistry.shared.active?.performMoveHere() }
+                    .keyboardShortcut("v", modifiers: [.command, .option])
+                Divider()
                 Button("在个人目录中搜索…") { FocusedValuesBridge.shared.showSearch?() }
                     .keyboardShortcut("f", modifiers: .command)
             }
@@ -72,6 +70,11 @@ struct FerryApp: App {
                     .keyboardShortcut(.delete, modifiers: .command)
                 Button("永久删除…") { FileListRegistry.shared.active?.performDeletePermanently() }
                     .keyboardShortcut(.delete, modifiers: [.command, .shift])
+                Divider()
+                // 不用 ⌘Z：那是系统 Edit 菜单的「撤销」，输入框里还要用。
+                Button("撤销删除") { FocusedValuesBridge.shared.undoTrash?() }
+                    .keyboardShortcut("z", modifiers: [.command, .option])
+                    .disabled(!TrashUndo.shared.canUndo)
             }
         }
     }

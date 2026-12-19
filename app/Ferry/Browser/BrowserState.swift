@@ -15,23 +15,22 @@ final class BrowserState: ObservableObject {
     /// 每次换目录 +1，供视图判断是否需要重建 handle。
     @Published private(set) var generation: Int = 0
 
-    /// 阶段 4：剪贴板。`isCut` 为真表示下一次粘贴是移动。
-    @Published private(set) var clipboard: [String] = []
-    @Published private(set) var isCut = false
+    /// 剪贴板是应用级的（`Clipboard.shared`），跨标签共享，
+    /// 并且与系统剪贴板互通，所以这里只做转发。
+    var clipboard: [String] { Clipboard.shared.paths }
+    var isCut: Bool { Clipboard.shared.isCut }
 
     func setClipboard(_ paths: [String], cut: Bool) {
-        clipboard = paths
-        isCut = cut
+        Clipboard.shared.set(paths, cut: cut)
     }
 
     func clearClipboard() {
-        clipboard = []
-        isCut = false
+        Clipboard.shared.clear()
     }
 
     /// 被剪切的路径（界面用来把行显示成半透明）。
     var cutPaths: Set<String> {
-        isCut ? Set(clipboard) : []
+        Clipboard.shared.cutPaths
     }
 
     init(initialPath: String) {
