@@ -130,6 +130,12 @@ impl OpProgress {
 pub enum OpOutcome {
     /// 全部完成。`copied` 是实际处理的条目数，`skipped` 是被冲突跳过的条目数。
     Done { copied: u64, skipped: u64 },
+    /// 任务主体完成，但有非致命问题需要告诉用户（例如跨卷移动后删源失败）。
+    PartiallyDone {
+        copied: u64,
+        skipped: u64,
+        warnings: Vec<String>,
+    },
     Cancelled,
     Failed(String),
 }
@@ -348,6 +354,8 @@ fn run_transfer(
         return OpOutcome::Failed("多个项目必须复制到已存在的文件夹".to_string());
     }
 
+    let mut warnings: Vec<String> = Vec::new();
+
     for source in sources {
         if !state.tick() {
             return OpOutcome::Cancelled;
@@ -398,6 +406,14 @@ fn run_transfer(
                             "目标文件夹里包含要复制的项目，不能替换".to_string(),
                         );
                     }
+                    // 旧目标删不掉（被锁定 / 所在目录不可写）就直接失败，
+                    // 不能先把源搬走再发现替换不了。
+                    if let Some(reason) = replace_blocker(&target) {
+                        return OpOutcome::Failed(format!(
+                            "无法替换「{}」：{reason}",
+                            display_name(&target)
+                        ));
+                    }
                     replacing = true;
                 }
                 // 粘性选择已在 resolve_conflict 里简化成基础值，这里防御性兜底。
@@ -412,12 +428,37 @@ fn run_transfer(
         // 先写到同目录下的临时名：中途取消或失败只需删掉这一个路径，
         // 不会碰到冲突前就已存在的旧目标。
         let staging = temp_sibling(&final_target);
-        let result = if move_it {
-            move_path(source, &staging, state)
+
+        // 移动的两种落法：
+        // - 同卷：fs::rename(source, staging) 把源改名走（源路径立刻清空）→ 源的数据只剩 staging 这一份
+        // - 跨卷（EXDEV）：copy_path(source, staging)，源还在 → 落正式名成功后才删源
+        let mut moved_away = false;
+        let mut cross_volume_copied = false;
+        let staged: Result<(), TransferError> = if move_it {
+            // 先在 rename 之前算源的大小：rename 之后源已不在，estimate_size 得 0。
+            let source_size = estimate_size(source);
+            let rename_result = if force_cross_volume() {
+                Err(io::Error::from_raw_os_error(libc::EXDEV))
+            } else {
+                fs::rename(source, &staging)
+            };
+            match rename_result {
+                Ok(()) => {
+                    moved_away = true;
+                    state.done_bytes += source_size;
+                    state.report(false);
+                    Ok(())
+                }
+                Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
+                    cross_volume_copied = true;
+                    copy_path(source, &staging, state)
+                }
+                Err(e) => Err(TransferError::Failed(format!("移动失败：{e}"))),
+            }
         } else {
             copy_path(source, &staging, state)
         };
-        match result {
+        match staged {
             Ok(()) => {}
             Err(TransferError::Cancelled) => {
                 remove_path(&staging);
@@ -430,23 +471,54 @@ fn run_transfer(
         }
 
         // 全部写完再落正式名。
-        let landed = if replacing {
+        let landed = if fail_landing() {
+            Err("落名失败（测试注入）".to_string())
+        } else if replacing {
             swap_in(&staging, &final_target)
         } else {
-            fs::rename(&staging, &final_target)
-                .map_err(|e| format!("改名失败：{e}"))
+            fs::rename(&staging, &final_target).map_err(|e| format!("改名失败：{e}"))
         };
         if let Err(message) = landed {
+            if moved_away {
+                // 数据只在 staging 里（同卷移动已经把源改名走）：必须放回源路径，不能删。
+                match fs::rename(&staging, source) {
+                    Ok(()) => return OpOutcome::Failed(message),
+                    Err(e) => {
+                        return OpOutcome::Failed(format!(
+                            "{message}；无法放回原处：{e}（文件现在在 {}）",
+                            staging.display()
+                        ))
+                    }
+                }
+            }
             remove_path(&staging);
             return OpOutcome::Failed(message);
+        }
+
+        if cross_volume_copied {
+            // 跨卷移动：目标已经就位，现在才删源；删不掉就保留目标并记警告。
+            if let Err(e) = remove_source(source) {
+                warnings.push(format!(
+                    "已移动到目标，但原位置有 {} 个项目没能删除：{e}",
+                    count_remaining(source)
+                ));
+            }
         }
         state.copied += 1;
     }
 
     state.report(true);
-    OpOutcome::Done {
-        copied: state.copied,
-        skipped: state.skipped,
+    if warnings.is_empty() {
+        OpOutcome::Done {
+            copied: state.copied,
+            skipped: state.skipped,
+        }
+    } else {
+        OpOutcome::PartiallyDone {
+            copied: state.copied,
+            skipped: state.skipped,
+            warnings,
+        }
     }
 }
 
@@ -993,26 +1065,74 @@ fn copy_dir_metadata(source: &Path, target: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn move_path(source: &Path, target: &Path, state: &mut RunState<'_>) -> Result<(), TransferError> {
-    // 同卷 rename 是原子的；跨卷会返回 EXDEV。
-    match fs::rename(source, target) {
-        Ok(()) => {
-            state.done_bytes += estimate_size(source);
-            state.report(false);
-            Ok(())
-        }
-        Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {
-            // 跨卷：先完整复制，成功后再删源。
-            copy_path(source, target, state)?;
-            let removed = if source.is_dir() && !source.is_symlink() {
-                fs::remove_dir_all(source)
-            } else {
-                fs::remove_file(source)
-            };
-            removed.map_err(|e| TransferError::Failed(format!("复制成功但删除源失败：{e}")))
-        }
-        Err(e) => Err(TransferError::Failed(format!("移动失败：{e}"))),
+/// 测试开关：强制把移动当作跨卷（模拟 EXDEV）。
+fn force_cross_volume() -> bool {
+    std::env::var_os("FERRY_FORCE_CROSS_VOLUME").is_some()
+}
+
+/// 测试开关：模拟落正式名失败。
+fn fail_landing() -> bool {
+    std::env::var_os("FERRY_FAIL_LANDING").is_some()
+}
+
+/// 删除见底的源（跨卷移动的最后一步）。
+fn remove_source(source: &Path) -> io::Result<()> {
+    if source.is_dir() && !source.is_symlink() {
+        fs::remove_dir_all(source)
+    } else {
+        fs::remove_file(source)
     }
+}
+
+/// 源下还剩多少项（删源失败时给用户的计数）。
+fn count_remaining(source: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(source) else {
+        return 0;
+    };
+    if meta.is_dir() && !meta.file_type().is_symlink() {
+        let mut n = 1u64;
+        if let Ok(rd) = fs::read_dir(source) {
+            for e in rd.flatten() {
+                n += count_remaining(&e.path());
+            }
+        }
+        n
+    } else {
+        1
+    }
+}
+
+/// 替换旧目标前检查它能不能删：不可变标志（chflags uchg/schg）或父目录不可写。
+fn replace_blocker(target: &Path) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::macos::fs::MetadataExt;
+        const UF_IMMUTABLE: u32 = 0x0000_0002;
+        const SF_IMMUTABLE: u32 = 0x0002_0000;
+        if let Ok(meta) = fs::symlink_metadata(target) {
+            if meta.st_flags() & (UF_IMMUTABLE | SF_IMMUTABLE) != 0 {
+                return Some("目标文件被锁定（不可修改）".to_string());
+            }
+        }
+    }
+    if !parent_writable(target) {
+        return Some("目标所在文件夹不可写".to_string());
+    }
+    None
+}
+
+/// 父目录是否可写（`access(W_OK)`）。
+fn parent_writable(path: &Path) -> bool {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    let Some(parent) = path.parent() else {
+        return true;
+    };
+    let Ok(c) = CString::new(parent.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: c 是有效的以 NUL 结尾的 C 字符串。
+    unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
 }
 
 // MARK: - 工具
@@ -2085,5 +2205,256 @@ mod tests {
     fn volume_id_of_missing_path_is_none() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(volume_id(&dir.path().join("nope")), None);
+    }
+
+    // MARK: - 第一批：移动失败不丢数据
+
+    /// 递归收集目录下所有文件的内容（用于「每个文件至少还存在一份」的断言）。
+    fn collect_contents(root: &Path) -> Vec<String> {
+        fn walk(dir: &Path, out: &mut Vec<String>) {
+            let Ok(rd) = fs::read_dir(dir) else { return };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if let Ok(s) = fs::read_to_string(&p) {
+                    out.push(s);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if root.is_dir() {
+            walk(root, &mut out);
+        } else if let Ok(s) = fs::read_to_string(root) {
+            out.push(s);
+        }
+        out
+    }
+
+    fn assert_all_present(roots: &[&Path], expected: &[String]) {
+        let mut all = Vec::new();
+        for r in roots {
+            all.extend(collect_contents(r));
+        }
+        for e in expected {
+            assert!(
+                all.iter().any(|c| c == e),
+                "内容 {e:?} 丢失了（找到 {all:?}）"
+            );
+        }
+    }
+
+    /// 跨卷移动：删源失败时目标必须保留，并返回带警告的 PartiallyDone。
+    #[test]
+    fn move_cross_volume_delete_source_failure_keeps_target() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp();
+        let ro_parent = dir.path().join("ro_parent");
+        let photos = ro_parent.join("photos");
+        fs::create_dir_all(&photos).unwrap();
+        let mut expected = Vec::new();
+        for i in 0..5 {
+            let c = format!("img{i}");
+            fs::write(photos.join(format!("p{i}.txt")), &c).unwrap();
+            expected.push(c);
+        }
+        let dst = dir.path().join("dst");
+        fs::create_dir(&dst).unwrap();
+        fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o555)).unwrap();
+
+        std::env::set_var("FERRY_FORCE_CROSS_VOLUME", "1");
+        let rec = Recorder::new(ConflictChoice::Replace);
+        let outcome = TaskRunner::new().run(
+            &OpTask::Move {
+                sources: vec![photos.clone()],
+                destination: dst.clone(),
+            },
+            &rec,
+        );
+        std::env::remove_var("FERRY_FORCE_CROSS_VOLUME");
+        fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert_all_present(&[&photos, &dst.join("photos")], &expected);
+        assert!(
+            matches!(outcome, OpOutcome::PartiallyDone { .. }),
+            "删源失败应返回 PartiallyDone，实际 {outcome:?}"
+        );
+    }
+
+    /// 替换被锁定的目标（chflags uchg）必须失败，且源、旧目标都要保持原样。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn move_replace_locked_target_keeps_source() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tmp();
+        let srcdir = dir.path().join("a");
+        let dstdir = dir.path().join("b");
+        fs::create_dir_all(&srcdir).unwrap();
+        fs::create_dir_all(&dstdir).unwrap();
+        let src = srcdir.join("report.txt");
+        let target = dstdir.join("report.txt");
+        fs::write(&src, b"new-data").unwrap();
+        fs::write(&target, b"old-data").unwrap();
+        let c = CString::new(target.as_os_str().as_bytes()).unwrap();
+        assert_eq!(
+            unsafe { libc::chflags(c.as_ptr(), libc::UF_IMMUTABLE) },
+            0,
+            "chflags 失败"
+        );
+
+        let rec = Recorder::new(ConflictChoice::Replace);
+        let outcome = TaskRunner::new().run(
+            &OpTask::Move {
+                sources: vec![src.clone()],
+                destination: dstdir.clone(),
+            },
+            &rec,
+        );
+        let c = CString::new(target.as_os_str().as_bytes()).unwrap();
+        unsafe { libc::chflags(c.as_ptr(), 0) };
+
+        assert!(
+            matches!(outcome, OpOutcome::Failed(_)),
+            "应失败，实际 {outcome:?}"
+        );
+        assert_eq!(fs::read_to_string(&src).unwrap(), "new-data", "源文件不能丢");
+        assert_eq!(fs::read_to_string(&target).unwrap(), "old-data");
+    }
+
+    /// 防回归：Move 的每个失败分支结束后，用户的每个文件至少还存在一份。
+    #[test]
+    fn move_failure_branches_never_lose_user_files() {
+        // (1) 冲突取消：目标已存在，用户选取消。
+        {
+            let dir = tmp();
+            let src = dir.path().join("a");
+            let dst = dir.path().join("b");
+            fs::create_dir_all(&src).unwrap();
+            fs::create_dir_all(&dst).unwrap();
+            fs::write(src.join("f.txt"), b"conflict-source").unwrap();
+            fs::write(dst.join("f.txt"), b"conflict-target").unwrap();
+            let rec = Recorder::new(ConflictChoice::Cancel);
+            // 移动 src/f.txt 进 dst：dst 里已有同名 f.txt → 冲突 → 选取消。
+            let outcome = TaskRunner::new().run(
+                &OpTask::Move {
+                    sources: vec![src.join("f.txt")],
+                    destination: dst.clone(),
+                },
+                &rec,
+            );
+            assert_eq!(outcome, OpOutcome::Cancelled);
+            assert_all_present(
+                &[&src, &dst],
+                &[
+                    "conflict-source".to_string(),
+                    "conflict-target".to_string(),
+                ],
+            );
+        }
+
+        // (2) 跨卷复制中途取消：源还在，不能留下半截。
+        {
+            let dir = tmp();
+            let src = dir.path().join("tree");
+            fs::create_dir(&src).unwrap();
+            let mut expected = Vec::new();
+            for i in 0..40 {
+                let c = format!("cancel-content-{i}");
+                fs::write(src.join(format!("f{i:02}.bin")), c.as_bytes()).unwrap();
+                expected.push(c);
+            }
+            let dst = dir.path().join("dst");
+            fs::create_dir(&dst).unwrap();
+
+            struct CancelOnFirst {
+                handle: Mutex<Option<TaskHandle>>,
+                calls: Mutex<u32>,
+            }
+            impl OpObserver for CancelOnFirst {
+                fn on_started(&self, _t: String, _b: u64) {}
+                fn on_progress(&self, _p: OpProgress) {
+                    let mut c = self.calls.lock().unwrap();
+                    *c += 1;
+                    if *c >= 1 {
+                        if let Some(h) = self.handle.lock().unwrap().as_ref() {
+                            h.cancel();
+                        }
+                    }
+                }
+                fn on_conflict(&self, _s: String, _d: String) -> ConflictChoice {
+                    ConflictChoice::Replace
+                }
+                fn on_finished(&self, _o: OpOutcome) {}
+            }
+
+            std::env::set_var("FERRY_FORCE_CROSS_VOLUME", "1");
+            let runner = TaskRunner::new();
+            let obs = CancelOnFirst {
+                handle: Mutex::new(Some(runner.handle())),
+                calls: Mutex::new(0),
+            };
+            let outcome = runner.run(
+                &OpTask::Move {
+                    sources: vec![src.clone()],
+                    destination: dst.clone(),
+                },
+                &obs,
+            );
+            std::env::remove_var("FERRY_FORCE_CROSS_VOLUME");
+            assert_eq!(outcome, OpOutcome::Cancelled);
+            assert_all_present(&[&src, &dst], &expected);
+        }
+
+        // (3) 落名失败：同卷 rename 已经搬走源，失败后必须放回原处。
+        {
+            let dir = tmp();
+            let src = dir.path().join("landing.txt");
+            fs::write(&src, b"landing-content").unwrap();
+            let dst = dir.path().join("dst");
+            fs::create_dir(&dst).unwrap();
+
+            std::env::set_var("FERRY_FAIL_LANDING", "1");
+            let rec = Recorder::new(ConflictChoice::Replace);
+            let outcome = TaskRunner::new().run(
+                &OpTask::Move {
+                    sources: vec![src.clone()],
+                    destination: dst.clone(),
+                },
+                &rec,
+            );
+            std::env::remove_var("FERRY_FAIL_LANDING");
+            assert!(
+                matches!(outcome, OpOutcome::Failed(_)),
+                "落名失败应返回 Failed，实际 {outcome:?}"
+            );
+            assert_all_present(&[dir.path()], &["landing-content".to_string()]);
+        }
+
+        // (4) 删源失败：目标保留（见上面的跨卷测试，这里再覆盖一次防回归语义）。
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = tmp();
+            let ro_parent = dir.path().join("ro");
+            let src = ro_parent.join("folder");
+            fs::create_dir_all(&src).unwrap();
+            fs::write(src.join("keep.txt"), b"deletion-content").unwrap();
+            let dst = dir.path().join("dst");
+            fs::create_dir(&dst).unwrap();
+            fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o555)).unwrap();
+
+            std::env::set_var("FERRY_FORCE_CROSS_VOLUME", "1");
+            let rec = Recorder::new(ConflictChoice::Replace);
+            let _ = TaskRunner::new().run(
+                &OpTask::Move {
+                    sources: vec![src.clone()],
+                    destination: dst.clone(),
+                },
+                &rec,
+            );
+            std::env::remove_var("FERRY_FORCE_CROSS_VOLUME");
+            fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o755)).unwrap();
+            assert_all_present(&[&src, &dst.join("folder")], &["deletion-content".to_string()]);
+        }
     }
 }
