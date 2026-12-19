@@ -97,8 +97,10 @@ impl From<&FileEntry> for FileRow {
 /// 回调可能在任意线程触发，Swift 端负责切回主线程。
 #[uniffi::export(with_foreign)]
 pub trait DirectoryObserver: Send + Sync {
-    /// 又读到一批，`total` 是当前累计条数。
-    fn on_batch_loaded(&self, total: u64);
+    /// 又读到一批，`total` 是当前累计条数，`version` 是模型版本号。
+    ///
+    /// 版本号每次模型内容变化就 +1，界面用它丢弃过期事件。
+    fn on_batch_loaded(&self, total: u64, version: u64);
     /// 读取或排序完成，`total` 是当前视图总行数。
     fn on_finished(&self, total: u64);
     /// 出错（路径不存在、无权限等）。
@@ -107,7 +109,16 @@ pub trait DirectoryObserver: Send + Sync {
     ///
     /// 下标分别在各自视图坐标系下：`removed` 用刷新前的视图，
     /// `inserted` / `updated` 用刷新后的视图。
-    fn on_rows_changed(&self, inserted: Vec<u32>, removed: Vec<u32>, updated: Vec<u32>);
+    fn on_rows_changed(
+        &self,
+        inserted: Vec<u32>,
+        removed: Vec<u32>,
+        updated: Vec<u32>,
+        version: u64,
+        total: u64,
+    );
+    /// 变化范围无法确定（监听出错或事件被丢弃），界面应整表重读。
+    fn on_rescan(&self, total: u64, version: u64);
     /// 当前目录本身被删除或改名，界面应跳到上一级。
     fn on_directory_gone(&self);
 }
@@ -124,6 +135,8 @@ pub struct DirectoryHandle {
     watcher: std::sync::Mutex<Option<fm_core::DirectoryWatcher>>,
     /// 用于测试与诊断：累计读到的批次数。
     batch_count: std::sync::atomic::AtomicU64,
+    /// 模型版本号：每次内容变化 +1，界面用来丢弃过期回调。
+    version: std::sync::atomic::AtomicU64,
 }
 
 impl DirectoryHandle {
@@ -135,7 +148,13 @@ impl DirectoryHandle {
             watch_stop: std::sync::atomic::AtomicBool::new(false),
             watcher: std::sync::Mutex::new(None),
             batch_count: std::sync::atomic::AtomicU64::new(0),
+            version: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    /// 版本号 +1 并返回新值。
+    fn bump_version(&self) -> u64 {
+        self.version.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     fn read_model(&self) -> Option<std::sync::RwLockReadGuard<'_, DirectoryModel>> {
@@ -169,6 +188,22 @@ impl DirectoryHandle {
         self.batch_count.load(Ordering::Relaxed)
     }
 
+    /// 模型版本号。每次内容变化（读入批次、排序、过滤、实时更新）+1。
+    pub fn version(&self) -> u64 {
+        self.version.load(Ordering::SeqCst)
+    }
+
+    /// 一次查出多个路径当前所在的行号（不在视图里给 `None`）。
+    ///
+    /// 界面恢复选中用：逐行遍历 10 万行太慢。
+    pub fn indices_of_paths(&self, paths: Vec<String>) -> Vec<Option<u32>> {
+        let Some(model) = self.read_model() else {
+            return vec![None; paths.len()];
+        };
+        let wanted: Vec<std::path::PathBuf> = paths.into_iter().map(std::path::PathBuf::from).collect();
+        model.indices_of_paths(&wanted)
+    }
+
     /// 取 `[start, start+count)` 这一段。只读内存，可在主线程调用。
     pub fn rows(&self, start: u64, count: u64) -> Vec<FileRow> {
         let Some(model) = self.read_model() else {
@@ -181,11 +216,20 @@ impl DirectoryHandle {
             .collect()
     }
 
-    /// 排序。视图重建在调用线程完成（只碰内存）。
+    /// 排序：先用读锁算好新视图，再短暂拿写锁替换。
+    ///
+    /// 10 万行排序要十几毫秒，全程持写锁会让界面取页卡住；
+    /// 这里只有最后替换那一下持锁。
     pub fn sort(&self, column: FfiSortColumn, ascending: bool) {
+        let column: fm_core::SortColumn = column.into();
+        let view = {
+            let Ok(model) = self.inner.read() else { return };
+            model.compute_view(column, ascending, model.filter())
+        };
         if let Ok(mut model) = self.inner.write() {
-            model.sort(column.into(), ascending);
+            model.install_view(view, column, ascending);
         }
+        self.bump_version();
     }
 
     /// 是否显示隐藏文件。
@@ -193,13 +237,21 @@ impl DirectoryHandle {
         if let Ok(mut model) = self.inner.write() {
             model.set_show_hidden(show);
         }
+        self.bump_version();
     }
 
-    /// 设置过滤词。
+    /// 设置过滤词：同样先算后换，减少持写锁时间。
     pub fn set_filter(&self, text: String) {
+        let (view, column, ascending) = {
+            let Ok(model) = self.inner.read() else { return };
+            let view = model.compute_view(model.sort_column(), model.ascending(), &text);
+            (view, model.sort_column(), model.ascending())
+        };
         if let Ok(mut model) = self.inner.write() {
-            model.set_filter(&text);
+            model.set_filter_text(&text);
+            model.install_view(view, column, ascending);
         }
+        self.bump_version();
     }
 
     /// 取消正在进行的读取（后台线程会在下一批检查），并停止实时监听。
@@ -283,6 +335,16 @@ pub fn write_tags(path: String, tags: Vec<FfiTag>) -> bool {
 #[uniffi::export]
 pub fn volume_id(path: String) -> Option<u64> {
     fm_core::volume_id(std::path::Path::new(&path))
+}
+
+/// 一批路径是否仍然存在。
+///
+/// 删除、移到废纸篓、重命名之前复核用：文件可能已被别的程序删掉或替换，
+/// 只按行号操作会误伤。这是磁盘访问，界面要在后台线程调用。
+#[uniffi::export]
+pub fn revalidate_paths(paths: Vec<String>) -> Vec<bool> {
+    let wanted: Vec<std::path::PathBuf> = paths.into_iter().map(std::path::PathBuf::from).collect();
+    fm_core::paths_still_valid(&wanted)
 }
 
 /// 是否已获得完全磁盘访问权限。
@@ -707,6 +769,30 @@ pub fn open_directory(path: String, observer: Arc<dyn DirectoryObserver>) -> Arc
             const FIRST_BATCH: usize = 256;
             const REST_BATCH: usize = fm_core::DEFAULT_BATCH_SIZE;
 
+            // 先开始监听：读目录期间发生的增删改会攒在 buffer 里，
+            // 读完后再应用，避免漏掉「读到一半新建的文件」。
+            let buffer: Arc<std::sync::Mutex<Vec<std::path::PathBuf>>> =
+                Arc::new(std::sync::Mutex::new(Vec::new()));
+            let buffer_for_watch = Arc::clone(&buffer);
+            let reading = Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let reading_for_watch = Arc::clone(&reading);
+            let early_watcher = fm_core::watch_directory(&dir_path, move |event| {
+                let mut slot = match buffer_for_watch.lock() {
+                    Ok(slot) => slot,
+                    Err(_) => return,
+                };
+                if reading_for_watch.load(Ordering::SeqCst) {
+                    // 还在读：只攒路径，读完再统一处理。
+                    if let fm_core::WatchEvent::Paths(paths) = event {
+                        slot.extend(paths);
+                    }
+                    return;
+                }
+                drop(slot);
+                // 读完之后的事件由 start_watching 处理；这里的监听会被丢掉。
+            })
+            .ok();
+
             let result = fm_core::list_dir_streaming(&dir_path, FIRST_BATCH, REST_BATCH, |batch| {
                 if bg.cancelled.load(Ordering::Relaxed) {
                     return;
@@ -733,7 +819,8 @@ pub fn open_directory(path: String, observer: Arc<dyn DirectoryObserver>) -> Arc
                 if let Some(total) = total {
                     last_publish = Some(std::time::Instant::now());
                     pending = false;
-                    observer.on_batch_loaded(total);
+                    let version = bg.bump_version();
+                    observer.on_batch_loaded(total, version);
                 }
             });
 
@@ -751,7 +838,38 @@ pub fn open_directory(path: String, observer: Arc<dyn DirectoryObserver>) -> Arc
                     }
                     let total = bg.len();
                     observer.on_finished(total);
-                    // 读完后开始实时监听：目录内容变化时增量通知界面。
+
+                    // 读完了：停掉早期监听，把期间攒下的变化应用一次，
+                    // 再用正式监听接管后续事件。
+                    reading.store(false, Ordering::SeqCst);
+                    drop(early_watcher);
+                    let buffered: Vec<std::path::PathBuf> = buffer
+                        .lock()
+                        .map(|mut slot| std::mem::take(&mut *slot))
+                        .unwrap_or_default();
+                    if !buffered.is_empty() {
+                        let stats: Vec<(std::path::PathBuf, Option<fm_core::FileEntry>)> = buffered
+                            .iter()
+                            .map(|path| (path.clone(), fm_core::entry_from_path(path)))
+                            .collect();
+                        let changes = {
+                            let Ok(mut model) = bg.inner.write() else {
+                                return;
+                            };
+                            model.apply_prepared_changes(&stats)
+                        };
+                        if !changes.is_empty() {
+                            let version = bg.bump_version();
+                            let total = bg.len();
+                            observer.on_rows_changed(
+                                changes.inserted,
+                                changes.removed,
+                                changes.updated,
+                                version,
+                                total,
+                            );
+                        }
+                    }
                     start_watching(bg, dir_path, observer);
                 }
                 Err(e) => {
@@ -782,6 +900,7 @@ fn start_watching(
     let watched = Arc::clone(&handle);
     let watch_observer = Arc::clone(&observer);
     let stop_flag = Arc::clone(&handle);
+    let watch_dir = dir.clone();
     let result = fm_core::watch_directory(&dir, move |event| {
         if stop_flag.watch_stop.load(Ordering::Relaxed) {
             return;
@@ -789,20 +908,46 @@ fn start_watching(
         match event {
             fm_core::WatchEvent::Paths(paths) => {
                 invalidate_size_cache(&paths);
+                // 先在锁外把每个路径读一遍（lstat 是磁盘访问，持锁会让界面取页卡住），
+                // 再进锁内只做内存合并。
+                let stats: Vec<(std::path::PathBuf, Option<fm_core::FileEntry>)> = paths
+                    .iter()
+                    .map(|path| (path.clone(), fm_core::entry_from_path(path)))
+                    .collect();
                 let changes = {
                     let Ok(mut model) = watched.inner.write() else {
                         return;
                     };
-                    model.apply_path_changes(&paths)
+                    model.apply_prepared_changes(&stats)
                 };
                 if changes.is_empty() {
                     return;
                 }
+                let version = watched.bump_version();
+                let total = watched.len();
                 watch_observer.on_rows_changed(
                     changes.inserted,
                     changes.removed,
                     changes.updated,
+                    version,
+                    total,
                 );
+            }
+            fm_core::WatchEvent::Rescan => {
+                // 变化范围不明：整目录重读一遍（在监听线程里做，不碰界面线程）。
+                let Ok(entries) = fm_core::list_dir_all_fallback(&watch_dir) else {
+                    return;
+                };
+                let model = fm_core::DirectoryModel::new(entries);
+                let total = model.len() as u64;
+                let show_hidden = watched.inner.read().map(|m| m.show_hidden()).unwrap_or(false);
+                if let Ok(mut current) = watched.inner.write() {
+                    *current = model;
+                    current.set_show_hidden(show_hidden);
+                }
+                let version = watched.bump_version();
+                let total = watched.len().max(total);
+                watch_observer.on_rescan(total, version);
             }
             fm_core::WatchEvent::DirectoryGone => {
                 stop_flag.watch_stop.store(true, Ordering::Relaxed);
@@ -853,12 +998,15 @@ mod tests {
         changes: Mutex<Vec<RowChangeRecord>>,
         gone: AtomicU64,
         last_total: AtomicU64,
+        last_version: AtomicU64,
+        rescans: AtomicU64,
     }
 
     impl DirectoryObserver for Recorder {
-        fn on_batch_loaded(&self, total: u64) {
+        fn on_batch_loaded(&self, total: u64, version: u64) {
             self.batches.fetch_add(1, Ordering::SeqCst);
             self.last_total.store(total, Ordering::SeqCst);
+            self.last_version.store(version, Ordering::SeqCst);
         }
         fn on_finished(&self, total: u64) {
             self.finished.fetch_add(1, Ordering::SeqCst);
@@ -867,8 +1015,22 @@ mod tests {
         fn on_error(&self, message: String) {
             self.errors.lock().unwrap().push(message);
         }
-        fn on_rows_changed(&self, inserted: Vec<u32>, removed: Vec<u32>, updated: Vec<u32>) {
+        fn on_rows_changed(
+            &self,
+            inserted: Vec<u32>,
+            removed: Vec<u32>,
+            updated: Vec<u32>,
+            version: u64,
+            total: u64,
+        ) {
             self.changes.lock().unwrap().push((inserted, removed, updated));
+            self.last_version.store(version, Ordering::SeqCst);
+            self.last_total.store(total, Ordering::SeqCst);
+        }
+        fn on_rescan(&self, total: u64, version: u64) {
+            self.rescans.fetch_add(1, Ordering::SeqCst);
+            self.last_version.store(version, Ordering::SeqCst);
+            self.last_total.store(total, Ordering::SeqCst);
         }
         fn on_directory_gone(&self) {
             self.gone.fetch_add(1, Ordering::SeqCst);

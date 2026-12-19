@@ -31,6 +31,8 @@ final class FileListController: NSObject {
     private var appliedRevision: Int = -1
     /// 上次刷新时表格的行数，行数变了要整表刷新。
     private var appliedRowCount: Int = -1
+    /// 上一次应用的模型版本号，用来校验增量事件是否连续。
+    private var appliedModelVersion: UInt64 = 0
     /// 选中项的路径快照。
     ///
     /// 必须在选中变化时就记下来：增量刷新后行号会位移，
@@ -242,10 +244,25 @@ final class FileListController: NSObject {
     ///
     /// Rust 侧已经把新数据排好序，这里拿到的 `removed` 是刷新前的行号，
     /// `inserted` / `updated` 是刷新后的行号。
-    func applyRowChanges(_ changes: RowChangeSet) {
+    func applyRowChanges(_ changes: RowChangeSet, modelVersion: UInt64 = 0) {
         let rowCount = loader?.rowCount ?? 0
         let columnCount = tableView.numberOfColumns
         let columnIndexes = IndexSet(integersIn: 0..<max(columnCount, 0))
+
+        // 一致性校验：旧行数 − 删除数 + 插入数 必须等于新行数，
+        // 版本号也必须连续（否则中间漏了一次事件）。对不上就整表刷新，
+        // 宁可慢一点也不能让行号和实际数据错位。
+        let oldRowCount = tableView.numberOfRows
+        let expected = oldRowCount - changes.removed.count + changes.inserted.count
+        let versionContinuous = modelVersion == 0
+            || appliedModelVersion == 0
+            || modelVersion == appliedModelVersion + 1
+        guard expected == rowCount, versionContinuous else {
+            appliedModelVersion = modelVersion
+            reload()
+            return
+        }
+        appliedModelVersion = modelVersion
 
         // 刷新前记下选中项的路径，刷新后按路径找回。
         // 用快照而不是现场查表：数据已经换过，旧行号已经指不到原来的文件。
@@ -278,15 +295,14 @@ final class FileListController: NSObject {
             tableView.reloadData(forRowIndexes: IndexSet(changes.updated), columnIndexes: columnIndexes)
         }
 
-        // 恢复选中：按路径匹配，条目还在就选中它。
-        if !wantedSelection.isEmpty {
+        // 恢复选中：一次问 Rust 要所有选中路径的新行号，不逐行遍历。
+        if !wantedSelection.isEmpty, let loader {
             var indexes = IndexSet()
             var stillThere: [String] = []
-            let wanted = Set(wantedSelection)
-            for row in 0..<rowCount {
-                if let row0 = loader?.row(at: row), wanted.contains(row0.path) {
+            for (path, row) in zip(wantedSelection, loader.indices(ofPaths: wantedSelection)) {
+                if let row {
                     indexes.insert(row)
-                    stillThere.append(row0.path)
+                    stillThere.append(path)
                 }
             }
             if !indexes.isEmpty {
@@ -313,14 +329,14 @@ final class FileListController: NSObject {
     }
 
     /// 视图更新入口：增量变化走局部刷新，其余情况整表刷新。
-    func refreshIfNeeded(revision: Int, changes: RowChangeSet?) {
+    func refreshIfNeeded(revision: Int, changes: RowChangeSet?, modelVersion: UInt64 = 0) {
         let rowCount = loader?.rowCount ?? 0
 
         if revision != appliedRevision {
             appliedRevision = revision
             if let changes {
-                applyRowChanges(changes)
-                appliedRowCount = rowCount
+                applyRowChanges(changes, modelVersion: modelVersion)
+                appliedRowCount = loader?.rowCount ?? rowCount
                 return
             }
         }
@@ -1084,7 +1100,11 @@ struct FileListView: NSViewRepresentable {
     func updateNSView(_ nsView: NSScrollView, context: Context) {
         let controller = context.coordinator
         configure(controller)
-        controller.refreshIfNeeded(revision: loader.revision, changes: loader.pendingChanges)
+        controller.refreshIfNeeded(
+            revision: loader.revision,
+            changes: loader.pendingChanges,
+            modelVersion: loader.modelVersion
+        )
         controller.refreshSizesIfNeeded(revision: folderSizes.revision)
     }
 
@@ -1109,8 +1129,17 @@ struct FileListView: NSViewRepresentable {
             },
             onPaste: { paste() },
             onRename: { row, newName in
-                operations.rename(row.path, to: newName)
-                onRequestReload()
+                // 重命名前按路径复核一次，避免改到别的文件。
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let alive = revalidatePaths(paths: [row.path]).first ?? false
+                    DispatchQueue.main.async {
+                        guard alive else {
+                            onRequestReload()
+                            return
+                        }
+                        operations.rename(row.path, to: newName)
+                    }
+                }
             },
             onTrash: { rows in
                 trash(rows.map(\.path))
@@ -1126,9 +1155,6 @@ struct FileListView: NSViewRepresentable {
                     operations.move(paths, to: destination)
                 }
                 VolumeResolver.invalidate(paths: paths)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                    onRequestReload()
-                }
             }
         )
     }
@@ -1146,14 +1172,44 @@ struct FileListView: NSViewRepresentable {
         } else {
             operations.copy(targets, to: destination)
         }
-        // 队列是异步的，稍后再刷新（阶段 5 由 FSEvents 自动刷新）。
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-            onRequestReload()
+        // 刷新交给 FSEvents：目录内容变化会自动增量更新，不再定时重开目录。
+    }
+
+    /// 操作前按路径复核：文件可能已被别的程序删掉或改名。
+    ///
+    /// `revalidatePaths` 是磁盘访问，放到后台队列；结果回主线程。
+    /// 有项目已经不在时提示一次，只对还在的那些继续操作。
+    private func revalidate(_ paths: [String], action: @escaping ([String]) -> Void) {
+        guard !paths.isEmpty else { return }
+        let reload = onRequestReload
+        DispatchQueue.global(qos: .userInitiated).async {
+            let alive = revalidatePaths(paths: paths)
+            DispatchQueue.main.async {
+                let surviving = zip(paths, alive).filter { $0.1 }.map { $0.0 }
+                if surviving.count != paths.count {
+                    let missing = paths.count - surviving.count
+                    let alert = NSAlert()
+                    alert.messageText = "有 \(missing) 个项目已经不在了"
+                    alert.informativeText = "它们可能已被移动或删除，列表会刷新。"
+                    alert.alertStyle = .informational
+                    alert.addButton(withTitle: "好")
+                    alert.runModal()
+                    reload()
+                }
+                guard !surviving.isEmpty else { return }
+                action(surviving)
+            }
         }
     }
 
     private func trash(_ paths: [String]) {
         guard !paths.isEmpty else { return }
+        revalidate(paths) { surviving in
+            performTrash(surviving)
+        }
+    }
+
+    private func performTrash(_ paths: [String]) {
         var moved: [TrashUndo.Entry] = []
         for path in paths {
             var resulting: NSURL?
@@ -1185,9 +1241,9 @@ struct FileListView: NSViewRepresentable {
         alert.addButton(withTitle: "永久删除")
         alert.addButton(withTitle: "取消")
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        operations.deletePermanently(paths)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-            onRequestReload()
+        let ops = operations
+        revalidate(paths) { surviving in
+            ops.deletePermanently(surviving)
         }
     }
 
@@ -1201,8 +1257,5 @@ struct FileListView: NSViewRepresentable {
             index += 1
         }
         operations.newFolder(in: parent, name: candidate)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-            onRequestReload()
-        }
     }
 }

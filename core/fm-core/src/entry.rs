@@ -55,6 +55,8 @@ pub struct FileEntry {
     pub is_hidden: bool,
     /// iCloud 占位文件（内容在云端）。
     pub is_dataless: bool,
+    /// 名字的小写形式，过滤与搜索时直接用，避免每行重复 `to_lowercase`。
+    pub name_lower: String,
 }
 
 impl FileEntry {

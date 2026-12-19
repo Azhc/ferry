@@ -209,6 +209,7 @@ fn run_bench(path: &Path) -> ExitCode {
 #[allow(dead_code)]
 fn sample_entry(name: &str) -> FileEntry {
     FileEntry {
+        name_lower: name.to_lowercase(),
         name: name.to_string(),
         path: PathBuf::from(name),
         kind: EntryKind::File,

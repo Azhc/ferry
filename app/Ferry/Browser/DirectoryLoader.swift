@@ -21,11 +21,15 @@ final class DirectoryLoader: ObservableObject {
     @Published private(set) var pendingChanges: RowChangeSet?
     /// 当前目录本身被删除或改名。
     @Published private(set) var directoryGone: Bool = false
+    /// Rust 模型的版本号：每次内容变化 +1，用来校验增量事件是否连续。
+    @Published private(set) var modelVersion: UInt64 = 0
 
     /// 是否显示隐藏文件（⌘⇧. 切换）。换目录后仍然生效。
     private(set) var showHidden: Bool = false
 
     private var handle: DirectoryHandle?
+    /// 每次 open 递增；事件必须带上当前代号才被接受，避免旧目录的回调串进新列表。
+    private var generation: UInt64 = 0
     private var pages: [Int: [FileRow]] = [:]
     /// 页号访问顺序，头部最旧。
     private var pageOrder: [Int] = []
@@ -55,11 +59,13 @@ final class DirectoryLoader: ObservableObject {
         openStartedAt = Date()
         firstBatchLogged = false
         openInterval = signposter.beginInterval("open_directory")
+        generation &+= 1
+        let myGeneration = generation
 
-        let box = ObserverBox { [weak self] event in
+        let box = ObserverBox(generation: myGeneration) { [weak self] event in
             // Rust 回调可能来自任意线程，统一切回主线程。
             Task { @MainActor in
-                self?.receive(event)
+                self?.receive(event, generation: myGeneration)
             }
         }
         observerBox = box
@@ -131,6 +137,14 @@ final class DirectoryLoader: ObservableObject {
         rowCount = Int(handle.len())
     }
 
+    /// 一次查出多个路径当前所在的行号（不在视图里给 nil）。
+    ///
+    /// 恢复选中用：逐行 `row(at:)` 遍历 10 万行太慢。
+    func indices(ofPaths paths: [String]) -> [Int?] {
+        guard let handle, !paths.isEmpty else { return paths.map { _ in nil } }
+        return handle.indicesOfPaths(paths: paths).map { $0.map(Int.init) }
+    }
+
     /// 判断某行是不是文件夹（用于双击行为）。
     func isDirectory(at index: Int) -> Bool {
         guard let row = row(at: index) else { return false }
@@ -149,9 +163,14 @@ final class DirectoryLoader: ObservableObject {
         }
     }
 
-    private func receive(_ event: ObserverEvent) {
+    private func receive(_ event: ObserverEvent, generation eventGeneration: UInt64) {
+        guard eventGeneration == generation else {
+            // 旧目录的回调：直接丢弃。
+            return
+        }
         switch event {
-        case .batch(let total):
+        case .batch(let total, let version):
+            modelVersion = version
             rowCount = Int(total)
             if !firstBatchLogged {
                 firstBatchLogged = true
@@ -175,10 +194,11 @@ final class DirectoryLoader: ObservableObject {
             errorMessage = message
             isLoading = false
             rowCount = 0
-        case .rowsChanged(let changes):
+        case .rowsChanged(let changes, let version, let reportedTotal):
+            modelVersion = version
             // 增量刷新：Rust 已把新数据排好序，这里只丢掉页缓存。
-            // 总行数从 handle 直接读（只碰内存）。
-            let total = handle.map { Int($0.len()) } ?? 0
+            // 总行数用回调里带的值（与变化同一时刻算出的）。
+            let total = Int(reportedTotal)
             if changesLogged < 3 {
                 changesLogged += 1
                 let ms = (openStartedAt.map { Date().timeIntervalSince($0) } ?? 0) * 1000
@@ -190,6 +210,14 @@ final class DirectoryLoader: ObservableObject {
             pageOrder.removeAll()
             rowCount = total
             pendingChanges = changes
+            revision += 1
+        case .rescan(let total, let version):
+            // 变化范围不明：整表重读（Rust 已经在后台把模型换掉了）。
+            modelVersion = version
+            rowCount = Int(total)
+            pages.removeAll()
+            pageOrder.removeAll()
+            pendingChanges = nil
             revision += 1
         case .directoryGone:
             directoryGone = true
@@ -207,23 +235,26 @@ struct RowChangeSet: Sendable, Equatable {
 
 /// 把 Rust 的回调转成主线程事件。
 enum ObserverEvent: Sendable {
-    case batch(UInt64)
+    case batch(total: UInt64, version: UInt64)
     case finished(UInt64)
     case error(String)
-    case rowsChanged(RowChangeSet)
+    case rowsChanged(RowChangeSet, version: UInt64, total: UInt64)
+    case rescan(total: UInt64, version: UInt64)
     case directoryGone
 }
 
 /// UniFFI 要求 observer 是 class 且 Sendable；这里用锁保证线程安全。
 final class ObserverBox: DirectoryObserver, @unchecked Sendable {
+    private let generation: UInt64
     private let handler: @Sendable (ObserverEvent) -> Void
 
-    init(handler: @escaping @Sendable (ObserverEvent) -> Void) {
+    init(generation: UInt64, handler: @escaping @Sendable (ObserverEvent) -> Void) {
+        self.generation = generation
         self.handler = handler
     }
 
-    func onBatchLoaded(total: UInt64) {
-        handler(.batch(total))
+    func onBatchLoaded(total: UInt64, version: UInt64) {
+        handler(.batch(total: total, version: version))
     }
 
     func onFinished(total: UInt64) {
@@ -234,13 +265,23 @@ final class ObserverBox: DirectoryObserver, @unchecked Sendable {
         handler(.error(message))
     }
 
-    func onRowsChanged(inserted: [UInt32], removed: [UInt32], updated: [UInt32]) {
+    func onRowsChanged(
+        inserted: [UInt32],
+        removed: [UInt32],
+        updated: [UInt32],
+        version: UInt64,
+        total: UInt64
+    ) {
         let changes = RowChangeSet(
             inserted: inserted.map(Int.init),
             removed: removed.map(Int.init),
             updated: updated.map(Int.init)
         )
-        handler(.rowsChanged(changes))
+        handler(.rowsChanged(changes, version: version, total: total))
+    }
+
+    func onRescan(total: UInt64, version: UInt64) {
+        handler(.rescan(total: total, version: version))
     }
 
     func onDirectoryGone() {

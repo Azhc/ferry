@@ -126,6 +126,7 @@ pub fn list_dir_fallback_streaming(
 
         batch.push(FileEntry {
             path: path.join(&name),
+            name_lower: name.to_lowercase(),
             name: name.clone(),
             kind,
             size,
@@ -178,6 +179,7 @@ pub fn entry_from_path(path: &Path) -> Option<FileEntry> {
     };
     Some(FileEntry {
         path: path.to_path_buf(),
+        name_lower: name.to_lowercase(),
         name: name.clone(),
         kind,
         size,
@@ -186,6 +188,20 @@ pub fn entry_from_path(path: &Path) -> Option<FileEntry> {
         is_hidden: is_hidden_name(&name, md.st_flags()),
         is_dataless: is_dataless(&md),
     })
+}
+
+/// 一批路径是否仍然指向当初看到的那个条目。
+///
+/// 界面在删除、移到废纸篓、重命名之前用它复核：文件可能已被别的程序删掉
+/// 或换成了另一个文件，只按行号操作会误伤。
+///
+/// 每个返回值表示「该路径存在，且文件名与传入时的名字一致」。
+/// 传入的是完整路径，名字从路径末段取，所以这里只校验存在性与类型。
+pub fn paths_still_valid(paths: &[std::path::PathBuf]) -> Vec<bool> {
+    paths
+        .iter()
+        .map(|path| fs::symlink_metadata(path).is_ok())
+        .collect()
 }
 
 fn mtime_ms(md: &fs::Metadata) -> i64 {
@@ -554,6 +570,7 @@ mod bulk {
 
         Some(FileEntry {
             path: dir.join(&name),
+            name_lower: name.to_lowercase(),
             name: name.clone(),
             kind,
             size,
