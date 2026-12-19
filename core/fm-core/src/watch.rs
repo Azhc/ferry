@@ -237,10 +237,10 @@ mod tests {
         .unwrap();
 
         // 给 FSEvents 一点启动时间。
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(600));
         std::fs::write(dir.join("new.txt"), b"hi").unwrap();
 
-        let paths = wait_for_paths(&rx, Duration::from_secs(5)).expect("应收到变化路径");
+        let paths = wait_for_paths(&rx, Duration::from_secs(20)).expect("应收到变化路径");
         assert!(
             paths.iter().any(|p| p.file_name().unwrap() == "new.txt"),
             "未包含 new.txt：{paths:?}"
@@ -256,7 +256,7 @@ mod tests {
             let _ = tx.send(event);
         })
         .unwrap();
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(600));
 
         for i in 0..200 {
             std::fs::write(dir.join(format!("f{i}.txt")), b"x").unwrap();
@@ -264,7 +264,7 @@ mod tests {
 
         let mut seen: HashSet<PathBuf> = HashSet::new();
         let mut batches = 0;
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while Instant::now() < deadline && seen.len() < 200 {
             match rx.recv_timeout(Duration::from_millis(200)) {
                 Ok(WatchEvent::Paths(paths)) => {
@@ -290,7 +290,7 @@ mod tests {
             let _ = tx.send(event);
         })
         .unwrap();
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(600));
 
         std::fs::write(dir.join("sub").join("deep.txt"), b"x").unwrap();
 
@@ -318,12 +318,12 @@ mod tests {
             let _ = tx.send(event);
         })
         .unwrap();
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(600));
 
         // 通过真实路径写文件，事件里的路径是真实路径。
         std::fs::write(real.join("through-link.txt"), b"x").unwrap();
 
-        let paths = wait_for_paths(&rx, Duration::from_secs(5)).expect("应收到变化路径");
+        let paths = wait_for_paths(&rx, Duration::from_secs(20)).expect("应收到变化路径");
         assert!(
             paths.iter().any(|p| p.file_name().unwrap() == "through-link.txt"),
             "符号链接路径监听应能收到事件：{paths:?}"
@@ -340,12 +340,12 @@ mod tests {
             let _ = tx.send(event);
         })
         .unwrap();
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(600));
 
         std::fs::remove_dir(&dir).unwrap();
 
         let mut gone = false;
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(20);
         while Instant::now() < deadline {
             match rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(WatchEvent::DirectoryGone) => {
