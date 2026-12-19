@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// 侧栏的固定收藏。
@@ -84,8 +85,20 @@ struct ContentView: View {
             FocusedValuesBridge.shared.previousTab = { tabStore.selectPrevious() }
             FocusedValuesBridge.shared.showSearch = { showSearch = true }
             FocusedValuesBridge.shared.undoTrash = {
-                if TrashUndo.shared.undoLast() > 0 {
-                    tabStore.selectedTab?.loader.open(path: tabStore.selectedTab?.browser.currentPath ?? "")
+                TrashUndo.shared.undoLast { restored, failures in
+                    if !failures.isEmpty {
+                        let alert = NSAlert()
+                        alert.messageText = "有 \(failures.count) 个项目没能移回原位置"
+                        alert.informativeText = failures.prefix(5).joined(separator: "\n")
+                        alert.alertStyle = .warning
+                        alert.addButton(withTitle: "好")
+                        alert.runModal()
+                    }
+                    if restored > 0 {
+                        tabStore.selectedTab?.loader.open(
+                            path: tabStore.selectedTab?.browser.currentPath ?? ""
+                        )
+                    }
                 }
             }
         }

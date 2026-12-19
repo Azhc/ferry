@@ -216,6 +216,20 @@ impl TaskHandle {
 /// 进度回调的最小间隔（≤20 次/秒）。
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
 
+/// 实际使用的进度回调间隔。
+///
+/// 默认 [`PROGRESS_INTERVAL`]；测试可以用环境变量
+/// `FERRY_PROGRESS_INTERVAL_MS=0` 关掉限频，从而稳定地观察中间进度。
+fn progress_interval() -> Duration {
+    match std::env::var("FERRY_PROGRESS_INTERVAL_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        Some(ms) => Duration::from_millis(ms),
+        None => PROGRESS_INTERVAL,
+    }
+}
+
 /// 执行单个任务（阻塞）。`handle` 由调用方持有以便从别的线程取消/暂停。
 pub fn run_task(task: &OpTask, observer: &dyn OpObserver, handle: &TaskHandle) -> OpOutcome {
     let control = Arc::clone(&handle.control);
@@ -230,9 +244,10 @@ pub fn run_task(task: &OpTask, observer: &dyn OpObserver, handle: &TaskHandle) -
         copied: 0,
         skipped: 0,
         sticky: None,
-        last_report: Instant::now() - PROGRESS_INTERVAL,
+        last_report: Instant::now() - progress_interval(),
         started: Instant::now(),
         current: String::new(),
+        current_bytes: 0,
     };
 
     let outcome = match task {
@@ -265,6 +280,8 @@ struct RunState<'a> {
     last_report: Instant,
     started: Instant,
     current: String,
+    /// 当前文件已复制的字节数（大文件进度用，不算进 done_bytes）。
+    current_bytes: u64,
 }
 
 impl RunState<'_> {
@@ -278,16 +295,19 @@ impl RunState<'_> {
     }
 
     fn report(&mut self, force: bool) {
-        if !force && self.last_report.elapsed() < PROGRESS_INTERVAL {
+        if !force && self.last_report.elapsed() < progress_interval() {
             return;
         }
         self.last_report = Instant::now();
         let elapsed = self.started.elapsed().as_secs_f64().max(0.001);
+        // 大文件复制期间 `done_bytes` 还没加上这个文件，
+        // 把已写字节一起算进去，进度条才会动。
+        let done_bytes = self.done_bytes.saturating_add(self.current_bytes);
         let progress = OpProgress {
-            done_bytes: self.done_bytes,
+            done_bytes,
             total_bytes: self.total_bytes,
             current: self.current.clone(),
-            bytes_per_second: (self.done_bytes as f64 / elapsed) as u64,
+            bytes_per_second: (done_bytes as f64 / elapsed) as u64,
         };
         self.observer.on_progress(progress);
     }
@@ -617,6 +637,26 @@ extern "C" {
         flags: u32,
     ) -> libc::c_int;
 
+    /// `copyfile_state_t copyfile_state_alloc(void)`
+    fn copyfile_state_alloc() -> *mut libc::c_void;
+
+    /// `int copyfile_state_free(copyfile_state_t)`
+    fn copyfile_state_free(state: *mut libc::c_void) -> libc::c_int;
+
+    /// `int copyfile_state_set(copyfile_state_t, uint32_t flag, const void *src)`
+    fn copyfile_state_set(
+        state: *mut libc::c_void,
+        flag: u32,
+        src: *const libc::c_void,
+    ) -> libc::c_int;
+
+    /// `int copyfile_state_get(copyfile_state_t, uint32_t flag, void *dst)`
+    fn copyfile_state_get(
+        state: *mut libc::c_void,
+        flag: u32,
+        dst: *mut libc::c_void,
+    ) -> libc::c_int;
+
     /// `int renamex_np(const char *from, const char *to, unsigned int flags)`
     ///
     /// 支持 `RENAME_SWAP`（原子交换）与 `RENAME_EXCL`（目标存在则失败）。
@@ -664,7 +704,69 @@ fn clone_file(source: &Path, target: &Path) -> io::Result<()> {
     }
 }
 
+/// copyfile 状态回调的上下文（传进 C 回调的 user data）。
+///
+/// 用裸指针指向 `RunState`：C 回调在 copyfile 内部被调用，
+/// 借用检查器无法表达「这段时间内 RunState 不再被别处借用」。
+struct CopyContext {
+    /// 指向 `RunState` 的裸指针（生命周期由调用方保证覆盖整次 copyfile）。
+    state: *mut libc::c_void,
+    written: u64,
+}
+
+/// copyfile 的进度回调。
+///
+/// 返回 `COPYFILE_QUIT` 可以让 copyfile 立刻停下（用户取消），
+/// 暂停时在这里阻塞（与其它路径的暂停语义一致）。
+#[cfg(target_os = "macos")]
+extern "C" fn copyfile_progress(
+    what: libc::c_int,
+    stage: libc::c_int,
+    cstate: *mut libc::c_void,
+    _src: *const libc::c_char,
+    _dst: *const libc::c_char,
+    ctx: *mut libc::c_void,
+) -> libc::c_int {
+    // what: 1=START 2=FINISH 3=ERR 4=PROGRESS 5=COPY_XATTR
+    // stage: 4=COPY_DATA 5=COPY_XATTR
+    const COPYFILE_PROGRESS: libc::c_int = 4;
+    const COPYFILE_COPY_DATA: libc::c_int = 4;
+    const COPYFILE_STATE_COPIED: u32 = 8;
+    const COPYFILE_CONTINUE: libc::c_int = 0;
+    const COPYFILE_QUIT: libc::c_int = 2;
+
+    if ctx.is_null() || what != COPYFILE_PROGRESS || stage != COPYFILE_COPY_DATA {
+        return COPYFILE_CONTINUE;
+    }
+    // SAFETY: 上下文由 copy_file_with_metadata 传入，生命周期覆盖整次 copyfile 调用。
+    let context = unsafe { &mut *(ctx as *mut CopyContext) };
+    // 已复制字节数要从 copyfile_state 里读（stage 是阶段常量，不是字节数）。
+    let mut copied: u64 = 0;
+    // SAFETY: cstate 是本次 copyfile 的状态对象，查询 COPIED 是公开用法。
+    let rc = unsafe {
+        copyfile_state_get(
+            cstate,
+            COPYFILE_STATE_COPIED,
+            &mut copied as *mut u64 as *mut libc::c_void,
+        )
+    };
+    if rc == 0 {
+        context.written = copied;
+    }
+    // SAFETY: 指针在 copyfile 调用期间有效，且没有别的借用。
+    let state = unsafe { &mut *(context.state as *mut RunState<'_>) };
+    state.current_bytes = context.written;
+    state.report(false);
+    // 取消与暂停都在 tick 里处理：取消返回 false。
+    if !state.tick() {
+        return COPYFILE_QUIT;
+    }
+    COPYFILE_CONTINUE
+}
+
 /// 用 copyfile(COPYFILE_ALL) 复制单个文件，保留 xattr / ACL / 权限。
+///
+/// 带状态回调：大文件复制过程中能更新进度、响应暂停与取消。
 fn copy_file_with_metadata(
     source: &Path,
     target: &Path,
@@ -676,21 +778,53 @@ fn copy_file_with_metadata(
         use std::os::unix::ffi::OsStrExt;
 
         const COPYFILE_ALL: u32 = 0b1111; // ACL | STAT | XATTR | DATA
+        const COPYFILE_STATE_STATUS_CB: u32 = 6;
+        const COPYFILE_STATE_STATUS_CTX: u32 = 7;
 
         let from = CString::new(source.as_os_str().as_bytes())
             .map_err(|_| TransferError::Failed("路径含 NUL".to_string()))?;
         let to = CString::new(target.as_os_str().as_bytes())
             .map_err(|_| TransferError::Failed("路径含 NUL".to_string()))?;
 
-        // SAFETY: 路径有效；state 传 NULL 是当前实现的唯一支持值。
-        let rc = unsafe { copyfile(from.as_ptr(), to.as_ptr(), std::ptr::null_mut(), COPYFILE_ALL) };
-        if rc != 0 {
+        let size = fs::metadata(source).map(|m| m.len()).unwrap_or(0);
+        let mut context = CopyContext {
+            state: state as *mut RunState<'_> as *mut libc::c_void,
+            written: 0,
+        };
+
+        // SAFETY: copyfile_state 由 alloc 创建、free 释放；
+        // 回调指针与上下文指针在调用期间都有效。
+        unsafe {
+            let cstate = copyfile_state_alloc();
+            if cstate.is_null() {
+                return Err(TransferError::Failed("无法创建 copyfile 状态".to_string()));
+            }
+            copyfile_state_set(
+                cstate,
+                COPYFILE_STATE_STATUS_CB,
+                copyfile_progress as *const libc::c_void,
+            );
+            copyfile_state_set(
+                cstate,
+                COPYFILE_STATE_STATUS_CTX,
+                &mut context as *mut CopyContext as *const libc::c_void,
+            );
+            let rc = copyfile(from.as_ptr(), to.as_ptr(), cstate, COPYFILE_ALL);
             let err = io::Error::last_os_error();
-            return Err(TransferError::Failed(format!("复制失败：{err}")));
+            copyfile_state_free(cstate);
+
+            if state.cancelled() {
+                return Err(TransferError::Cancelled);
+            }
+            if rc != 0 {
+                return Err(TransferError::Failed(format!("复制失败：{err}")));
+            }
         }
-        let len = fs::metadata(target).map(|m| m.len()).unwrap_or(0);
+
+        let len = fs::metadata(target).map(|m| m.len()).unwrap_or(size);
+        state.current_bytes = 0;
         state.done_bytes += len;
-        state.report(false);
+        state.report(true);
         Ok(())
     }
     #[cfg(not(target_os = "macos"))]
@@ -703,7 +837,7 @@ fn copy_file_with_metadata(
     }
 }
 
-/// 生成同目录下的临时路径：`.ferry-tmp-<pid>-<counter>-<原名>`。
+/// 生成同目录下的临时路径：`.ferry-tmp-<pid>-<counter>-<随机>-<原名>`。
 ///
 /// 放在目标同目录里，落正式名时才是同卷 rename（原子），不会出现跨卷复制。
 fn temp_sibling(path: &Path) -> PathBuf {
@@ -1815,6 +1949,71 @@ mod tests {
         assert!(rename_exclusive(&a, &c).is_ok());
         assert!(!a.exists());
         assert!(c.exists());
+    }
+
+    /// 大文件复制过程中要能收到递增的进度，取消能立刻停下。
+    #[test]
+    fn large_file_reports_progress_and_cancels() {
+        // 关掉进度限频，才能稳定观察到中间进度。
+        // 同时禁用 clonefile：同卷 clone 是瞬时的，不会有中间进度可观察。
+        std::env::set_var("FERRY_PROGRESS_INTERVAL_MS", "0");
+        std::env::set_var("FERRY_NO_CLONE", "1");
+        let dir = tmp();
+        let src = dir.path().join("big.bin");
+        // 8 MB，足够触发多次 COPYFILE_PROGRESS 回调。
+        fs::write(&src, vec![7u8; 8 * 1024 * 1024]).unwrap();
+        let dst = dir.path().join("out");
+        fs::create_dir(&dst).unwrap();
+
+        struct Watcher {
+            handle: Mutex<Option<TaskHandle>>,
+            fractions: Mutex<Vec<f64>>,
+            cancel_after: f64,
+        }
+        impl OpObserver for Watcher {
+            fn on_started(&self, _title: String, _total: u64) {}
+            fn on_progress(&self, progress: OpProgress) {
+                let mut fractions = self.fractions.lock().unwrap();
+                let fraction = if progress.total_bytes > 0 {
+                    progress.done_bytes as f64 / progress.total_bytes as f64
+                } else {
+                    0.0
+                };
+                fractions.push(fraction);
+                if fraction >= self.cancel_after {
+                    if let Some(handle) = self.handle.lock().unwrap().as_ref() {
+                        handle.cancel();
+                    }
+                }
+            }
+            fn on_conflict(&self, _s: String, _d: String) -> ConflictChoice {
+                ConflictChoice::Replace
+            }
+            fn on_finished(&self, _outcome: OpOutcome) {}
+        }
+
+        let runner = TaskRunner::new();
+        let observer = Watcher {
+            handle: Mutex::new(Some(runner.handle())),
+            fractions: Mutex::new(Vec::new()),
+            cancel_after: 0.3,
+        };
+        let outcome = runner.run(
+            &OpTask::Copy {
+                sources: vec![src],
+                destination: dst.clone(),
+            },
+            &observer,
+        );
+        assert_eq!(outcome, OpOutcome::Cancelled, "应在 30% 处取消");
+        assert!(!dst.join("big.bin").exists(), "取消后不能留下半截文件");
+        let fractions = observer.fractions.lock().unwrap();
+        assert!(
+            fractions.iter().any(|&f| f > 0.0 && f < 1.0),
+            "应有中间进度，实际 {fractions:?}"
+        );
+        std::env::remove_var("FERRY_PROGRESS_INTERVAL_MS");
+        std::env::remove_var("FERRY_NO_CLONE");
     }
 
     #[test]

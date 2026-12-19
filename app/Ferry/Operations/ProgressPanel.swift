@@ -103,7 +103,7 @@ struct ProgressPanel: View {
                             if !item.isFinished {
                                 ProgressView(value: item.fraction)
                                     .frame(width: 100)
-                                Text(speedText(item))
+                                Text(item.note ?? speedText(item))
                                     .font(.system(size: 10))
                                     .foregroundStyle(.secondary)
                                     .monospacedDigit()
@@ -142,7 +142,22 @@ struct ProgressPanel: View {
         let speed = ByteCountFormatter.string(
             fromByteCount: Int64(item.bytesPerSecond), countStyle: .file
         )
-        return "\(speed)/s"
+        var text = "\(speed)/s"
+        // 剩余时间按当前速度估算，超过 1 小时就只说「约 N 小时」。
+        if let remaining = item.estimatedSecondsRemaining {
+            text += " · 剩余 " + Self.remainingText(remaining)
+        }
+        return text
+    }
+
+    private static func remainingText(_ seconds: Double) -> String {
+        if seconds < 60 {
+            return "\(Int(seconds.rounded(.up))) 秒"
+        }
+        if seconds < 3600 {
+            return "\(Int((seconds / 60).rounded(.up))) 分钟"
+        }
+        return "\(Int((seconds / 3600).rounded(.up))) 小时"
     }
 
     private func lastSummary(_ item: OperationItem) -> String {

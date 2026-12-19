@@ -26,30 +26,42 @@ final class TrashUndo {
         canUndo = true
     }
 
-    /// 撤销最近一次移到废纸篓。返回成功移回的项目数。
-    @discardableResult
-    func undoLast() -> Int {
-        guard let entries = stack.popLast() else { return 0 }
-        var restored = 0
-        for entry in entries {
-            let from = URL(fileURLWithPath: entry.trashedPath)
-            var to = URL(fileURLWithPath: entry.originalPath)
-            // 原位置已经有同名项目：加序号避开，不覆盖用户现有文件。
-            if FileManager.default.fileExists(atPath: to.path) {
-                to = uniqueDestination(for: to)
-            }
-            do {
-                try FileManager.default.moveItem(at: from, to: to)
-                restored += 1
-            } catch {
-                NSLog("Ferry 撤销删除失败 %@: %@", entry.originalPath, error.localizedDescription)
-            }
+    /// 撤销最近一次移到废纸篓。
+    ///
+    /// 移动项目是磁盘 IO，放到后台队列做；完成后回主线程回调
+    /// （成功移回的数目，以及失败的项目路径）。
+    func undoLast(completion: ((Int, [String]) -> Void)? = nil) {
+        guard let entries = stack.popLast() else {
+            completion?(0, [])
+            return
         }
         canUndo = !stack.isEmpty
-        return restored
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            var restored = 0
+            var failures: [String] = []
+            for entry in entries {
+                let from = URL(fileURLWithPath: entry.trashedPath)
+                var to = URL(fileURLWithPath: entry.originalPath)
+                // 原位置已经有同名项目：加序号避开，不覆盖用户现有文件。
+                if FileManager.default.fileExists(atPath: to.path) {
+                    to = Self.uniqueDestination(for: to)
+                }
+                do {
+                    try FileManager.default.moveItem(at: from, to: to)
+                    restored += 1
+                } catch {
+                    NSLog("Ferry 撤销删除失败 %@: %@", entry.originalPath, error.localizedDescription)
+                    failures.append(entry.originalPath)
+                }
+            }
+            DispatchQueue.main.async {
+                completion?(restored, failures)
+            }
+        }
     }
 
-    private func uniqueDestination(for url: URL) -> URL {
+    private nonisolated static func uniqueDestination(for url: URL) -> URL {
         let dir = url.deletingLastPathComponent()
         let ext = url.pathExtension
         let base = url.deletingPathExtension().lastPathComponent
