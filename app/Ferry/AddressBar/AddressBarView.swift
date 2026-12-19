@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// 地址栏：平时是面包屑，点空白或按 ⌘L 变成可输入路径的文本框。
@@ -31,6 +32,15 @@ struct AddressBarView: View {
                 completionIndex = -1
                 errorText = nil
                 focused = true
+                // ⌘L 之后整段路径应该被选中（跟 Finder 一样），
+                // 否则粘贴会把新路径接在旧路径后面。
+                // SwiftUI 的 TextField 没有选择范围 API，只能给第一响应者发 selectAll:。
+                DispatchQueue.main.async {
+                    if let window = NSApp.keyWindow {
+                        window.makeFirstResponder(window.firstResponder)
+                        NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+                    }
+                }
             } else {
                 focused = false
                 errorText = nil

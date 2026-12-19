@@ -22,6 +22,22 @@ struct FerryApp: App {
                 Button("关闭标签") { FocusedValuesBridge.shared.closeTab?() }
                     .keyboardShortcut("w", modifiers: .command)
             }
+            // SwiftUI 默认的 Edit 菜单不会把 NSTableView 当作复制/粘贴的目标，
+            // 菜单项一直是 disabled。这里换成自己的菜单项，用 sendAction 走响应链：
+            // 焦点在表格上时由 FileListTableView 处理，在文本框里时仍归文本框。
+            CommandGroup(replacing: .pasteboard) {
+                Button("剪切") { NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: nil) }
+                    .keyboardShortcut("x", modifiers: .command)
+                Button("复制") { NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil) }
+                    .keyboardShortcut("c", modifiers: .command)
+                Button("粘贴") { NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil) }
+                    .keyboardShortcut("v", modifiers: .command)
+                Button("移动到此处") { NSApp.sendAction(#selector(FileListTableView.moveHere(_:)), to: nil, from: nil) }
+                    .keyboardShortcut("v", modifiers: [.command, .option])
+                Divider()
+                Button("全选") { NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil) }
+                    .keyboardShortcut("a", modifiers: .command)
+            }
             CommandMenu("显示") {
                 Button(ViewSettings.shared.showHidden ? "隐藏隐藏文件" : "显示隐藏文件") {
                     ViewSettings.shared.showHidden.toggle()
@@ -39,9 +55,6 @@ struct FerryApp: App {
                 Button("取消计算文件夹大小") { FolderSizeStore.shared.cancel() }
             }
             CommandMenu("编辑") {
-                Button("移动到此处") { FileListRegistry.shared.active?.performMoveHere() }
-                    .keyboardShortcut("v", modifiers: [.command, .option])
-                Divider()
                 Button("在个人目录中搜索…") { FocusedValuesBridge.shared.showSearch?() }
                     .keyboardShortcut("f", modifiers: .command)
             }

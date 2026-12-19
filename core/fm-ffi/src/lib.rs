@@ -776,6 +776,9 @@ pub fn open_directory(path: String, observer: Arc<dyn DirectoryObserver>) -> Arc
             let buffer_for_watch = Arc::clone(&buffer);
             let reading = Arc::new(std::sync::atomic::AtomicBool::new(true));
             let reading_for_watch = Arc::clone(&reading);
+            // 监听会把路径规范化（/tmp → /private/tmp），模型里的路径来自
+            // 调用方传入的写法。这里记下规范化后的目录，事件路径按它还原。
+            let canonical_dir = std::fs::canonicalize(&dir_path).unwrap_or_else(|_| dir_path.clone());
             let early_watcher = fm_core::watch_directory(&dir_path, move |event| {
                 let mut slot = match buffer_for_watch.lock() {
                     Ok(slot) => slot,
@@ -846,7 +849,13 @@ pub fn open_directory(path: String, observer: Arc<dyn DirectoryObserver>) -> Arc
                     let buffered: Vec<std::path::PathBuf> = buffer
                         .lock()
                         .map(|mut slot| std::mem::take(&mut *slot))
-                        .unwrap_or_default();
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|path| match path.strip_prefix(&canonical_dir) {
+                            Ok(rest) => dir_path.join(rest),
+                            Err(_) => path,
+                        })
+                        .collect();
                     if !buffered.is_empty() {
                         let stats: Vec<(std::path::PathBuf, Option<fm_core::FileEntry>)> = buffered
                             .iter()
@@ -894,6 +903,11 @@ fn start_watching(
     dir: std::path::PathBuf,
     observer: Arc<dyn DirectoryObserver>,
 ) {
+    // 监听层会把目录规范化（/tmp → /private/tmp），而模型里的条目用的是
+    // 调用方传入的路径写法。两者前缀不同会让同一个文件被当成新增项，
+    // 列表里就会多出一行重复。这里记下两个前缀，把事件路径映射回模型的写法。
+    let canonical = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+    let display_dir = dir.clone();
     if handle.watch_stop.load(Ordering::Relaxed) {
         return;
     }
@@ -908,9 +922,17 @@ fn start_watching(
         match event {
             fm_core::WatchEvent::Paths(paths) => {
                 invalidate_size_cache(&paths);
+                // 把监听层给的规范化路径换回模型里的写法，否则会重复插入。
+                let mapped: Vec<std::path::PathBuf> = paths
+                    .iter()
+                    .map(|path| match path.strip_prefix(&canonical) {
+                        Ok(rest) => display_dir.join(rest),
+                        Err(_) => path.clone(),
+                    })
+                    .collect();
                 // 先在锁外把每个路径读一遍（lstat 是磁盘访问，持锁会让界面取页卡住），
                 // 再进锁内只做内存合并。
-                let stats: Vec<(std::path::PathBuf, Option<fm_core::FileEntry>)> = paths
+                let stats: Vec<(std::path::PathBuf, Option<fm_core::FileEntry>)> = mapped
                     .iter()
                     .map(|path| (path.clone(), fm_core::entry_from_path(path)))
                     .collect();
