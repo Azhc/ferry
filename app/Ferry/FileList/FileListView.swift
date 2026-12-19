@@ -1108,13 +1108,30 @@ extension FileListController: NSTextFieldDelegate {
         guard let field = notification.object as? NSTextField else { return }
         let row = tableView.row(for: field)
         guard row >= 0, let entry = loader?.row(at: row) else { return }
+
+        // Esc 是取消编辑（`NSTextMovement.cancel`），不该把输入框里的内容当新名字。
+        let movement = (notification.userInfo?["NSTextMovement"] as? Int) ?? 0
+        let cancelled = movement == NSTextMovement.cancel.rawValue
+
         let newName = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        // 名字没变（或只剩空白）就不做任何事。
-        if newName.isEmpty || newName == entry.name {
+        // 取消、名字没变、或只剩空白：都回填原值并重画这一行，
+        // 否则单元格里会留着编辑框里的内容（按 Esc 时看起来像文件名变成了空格）。
+        if cancelled || newName.isEmpty || newName == entry.name {
             field.stringValue = entry.name
+            tableView.reloadData(
+                forRowIndexes: IndexSet(integer: row),
+                columnIndexes: IndexSet(integer: 0)
+            )
             return
         }
         onRename?(entry, newName)
+        // 先按模型里的旧名字重画这一行：重命名是异步的，失败（名称非法、
+        // 目标已存在）时没有文件变化事件，输入框里的新名字会一直留在表格上。
+        // 成功后由 FSEvents 的增量刷新换成新名字。
+        tableView.reloadData(
+            forRowIndexes: IndexSet(integer: row),
+            columnIndexes: IndexSet(integer: 0)
+        )
     }
 }
 
