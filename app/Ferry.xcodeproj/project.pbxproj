@@ -36,6 +36,7 @@
 		1A0000000000000000000059 /* QuickLookPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000000000000000000004E /* QuickLookPanel.swift */; };
 		1A000000000000000000005A /* PreviewPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A000000000000000000004F /* PreviewPane.swift */; };
 		1A0000000000000000000071 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000070 /* SettingsView.swift */; };
+		1A0000000000000000000081 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 1A0000000000000000000080 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -72,6 +73,8 @@
 		1A000000000000000000004E /* QuickLookPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QuickLookPanel.swift; sourceTree = "<group>"; };
 		1A000000000000000000004F /* PreviewPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewPane.swift; sourceTree = "<group>"; };
 		1A0000000000000000000070 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		1A0000000000000000000080 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		1A0000000000000000000082 /* ferry-icon-1024.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = "ferry-icon-1024.png"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -113,9 +116,12 @@
 				1A0000000000000000000055 /* Operations */,
 				1A0000000000000000000054 /* Sidebar */,
 				1A0000000000000000000051 /* FileList */,
+				1A0000000000000000000080 /* Assets.xcassets */,
+				1A0000000000000000000083 /* Resources */,
 				1A0000000000000000000052 /* Services */,
 				1A000000000000000000005B /* Preview */,
 				1A0000000000000000000072 /* Settings */,
+				1A0000000000000000000064 /* Search */,
 				1A0000000000000000000064 /* Search */,
 			);
 			path = Ferry;
@@ -230,6 +236,7 @@
 			sourceTree = "<group>";
 		};
 		1A0000000000000000000072 /* Settings */ = {isa = PBXGroup; children = (1A0000000000000000000070 /* SettingsView.swift */,); path = Settings; sourceTree = "<group>"; };
+		1A0000000000000000000083 /* Resources */ = {isa = PBXGroup; children = (1A0000000000000000000082 /* ferry-icon-1024.png */,); path = Resources; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -290,6 +297,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				1A0000000000000000000081 /* Assets.xcassets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -412,6 +420,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
@@ -464,6 +473,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS = NO;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "-";
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
