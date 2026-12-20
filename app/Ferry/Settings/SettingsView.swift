@@ -3,6 +3,10 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject private var settings = AppSettings.shared
     @State private var page = 0
+    @State private var confirmReset = false
+    @ObservedObject private var access = FullDiskAccess.shared
+    @ObservedObject private var search = SearchStore.shared
+    @ObservedObject private var sizes = FolderSizeStore.shared
 
     var body: some View {
         TabView(selection: $page) {
@@ -13,7 +17,7 @@ struct SettingsView: View {
             advanced.tabItem { Label("高级", systemImage: "gearshape.2") }.tag(4)
         }
         .formStyle(.grouped)
-        .frame(width: 540, height: [370, 690, 545, 285, 410][page])
+        .frame(width: 540, height: [settings.startupMode == .custom ? 335 : 290, 610, 490, 220, 415][page])
     }
 
     private var general: some View {
@@ -158,15 +162,47 @@ struct SettingsView: View {
 
     private var advanced: some View {
         Form {
-            Section("完全磁盘访问") {
-                Button("打开系统设置") { FullDiskAccess.shared.openSettings() }
-                Button("重新检测") { FullDiskAccess.shared.refresh() }
+            Section {
+                LabeledContent {
+                    Button("重新检测") { access.refresh() }
+                    Button("打开系统设置") { access.openSettings() }
+                } label: {
+                    HStack {
+                        Circle().fill(access.granted == true ? Color.green : Color.secondary).frame(width: 8, height: 8)
+                        Text(access.granted.map { $0 ? "已开启" : "未开启" } ?? "检测中…")
+                    }
+                }
+                if access.dismissed { Button("重新显示提示") { access.showAgain() } }
+            } header: { Text("完全磁盘访问") } footer: {
+                Text("根据受保护文件夹的可读性判断。授权后可能需要重新启动应用。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("搜索索引") {
+                LabeledContent {
+                    Button("重建索引") { search.build() }.disabled(search.isBuilding || search.isLoading)
+                } label: {
+                    Text("个人目录")
+                    Text(search.isLoading ? "正在读取…" : (search.isBuilding ? "正在建立 · " : "已收录 ") + "\(search.entryCount) 项")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let date = search.lastBuilt {
+                    LabeledContent("上次建立", value: date.formatted(date: .abbreviated, time: .shortened))
+                }
             }
             Section {
-                LabeledContent("搜索索引 · 个人目录") { Button("重建索引") {} }
-                LabeledContent("文件夹大小缓存") { Button("清除缓存") {} }
-            }.disabled(true)
-            Button("恢复默认设置…") {}.disabled(true)
+                LabeledContent("文件夹大小缓存（\(sizes.sizes.count) 项）") {
+                    Button("清除缓存") { sizes.clear() }.disabled(sizes.sizes.isEmpty && sizes.computing.isEmpty)
+                }
+                Button("恢复默认设置…") { confirmReset = true }
+            }
         }
+        .onAppear {
+            access.refresh()
+            search.prepare(buildIfMissing: false)
+        }
+        .alert("恢复默认设置？", isPresented: $confirmReset) {
+            Button("取消", role: .cancel) {}
+            Button("恢复默认设置", role: .destructive) { settings.resetAll() }
+        } message: { Text("已保存的标签页、列宽和文件不会改变。") }
     }
 }

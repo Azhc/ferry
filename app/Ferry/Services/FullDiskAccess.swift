@@ -42,6 +42,12 @@ final class FullDiskAccess: ObservableObject {
         UserDefaults.standard.set(true, forKey: Self.dismissedKey)
     }
 
+    func showAgain() {
+        dismissed = false
+        UserDefaults.standard.removeObject(forKey: Self.dismissedKey)
+        refresh()
+    }
+
     /// 打开系统设置的「完全磁盘访问权限」页面。
     func openSettings() {
         let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")

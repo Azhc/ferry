@@ -67,6 +67,12 @@ final class FolderSizeStore: ObservableObject {
         revision += 1
     }
 
+    func clear() {
+        cancel()
+        sizes.removeAll()
+        revision += 1
+    }
+
     /// 目录内容变化后让指定路径失效（FSEvents 的增量通知）。
     func invalidate(paths: [String]) {
         guard !paths.isEmpty else { return }

@@ -13,29 +13,42 @@ final class SearchStore: ObservableObject {
     @Published private(set) var entryCount: UInt64 = 0
     @Published private(set) var query: String = ""
 
-    private let index = SearchIndex()
+    @Published private(set) var lastBuilt: Date?
+    @Published private(set) var isLoading = false
+    private var index: SearchIndex?
     private var observerBox: IndexObserverBox?
-    private var didStart = false
-    /// 输入防抖，避免每敲一个字符就搜一次全表。
+    private var needsIndex = false
     private var searchTask: Task<Void, Never>?
 
     private init() {}
 
-    /// 第一次调用时准备索引：已有就绪的索引直接用，没有就后台建。
-    func prepare() {
-        guard !didStart else { return }
-        didStart = true
-        let status = index.status()
-        entryCount = status.entries
-        if status.ready {
+    func prepare(buildIfMissing: Bool = true) {
+        needsIndex = needsIndex || buildIfMissing
+        if let index {
+            if needsIndex && !index.status().ready { build() }
             return
         }
-        build()
+        guard !isLoading else { return }
+        isLoading = true
+        Task {
+            let (loaded, date) = await Task.detached(priority: .utility) {
+                let path = NSHomeDirectory() + "/Library/Application Support/Ferry/index.txt"
+                let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+                return (SearchIndex(), attrs?[.modificationDate] as? Date)
+            }.value
+            index = loaded
+            lastBuilt = date
+            isLoading = false
+            let status = loaded.status()
+            entryCount = status.entries
+            if !status.ready && needsIndex { build() }
+            else { updateQuery(query) }
+        }
     }
 
     /// 重建索引（后台线程，界面显示「正在建立索引…」）。
     func build() {
-        guard !isBuilding else { return }
+        guard !isBuilding, let index else { return }
         isBuilding = true
         let box = IndexObserverBox { [weak self] event in
             Task { @MainActor in
@@ -49,7 +62,7 @@ final class SearchStore: ObservableObject {
 
     /// 取消建索引。
     func cancelBuild() {
-        index.cancel()
+        index?.cancel()
         isBuilding = false
         observerBox = nil
     }
@@ -66,7 +79,9 @@ final class SearchStore: ObservableObject {
         searchTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 120_000_000)
             guard !Task.isCancelled, let self else { return }
-            self.results = self.index.search(query: trimmed, limit: 200)
+            guard let index = self.index else { return }
+            let matches = await Task.detached { index.search(query: trimmed, limit: 200) }.value
+            if !Task.isCancelled { self.results = matches }
         }
     }
 
@@ -78,13 +93,8 @@ final class SearchStore: ObservableObject {
             entryCount = entries
             isBuilding = false
             observerBox = nil
-            // 建完索引后如果输入框里已经有词，立刻补搜一次。
-            if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                results = index.search(
-                    query: query.trimmingCharacters(in: .whitespacesAndNewlines),
-                    limit: 200
-                )
-            }
+            lastBuilt = Date()
+            updateQuery(query)
         }
     }
 }
