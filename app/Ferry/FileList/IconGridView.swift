@@ -249,53 +249,78 @@ extension IconGridController: NSCollectionViewDelegateFlowLayout {
     }
 }
 
-/// 一个图标格子：缩略图 + 名字。
+/// 一个图标格子：缩略图 + 名字，选中样式跟 Finder 一致。
 final class IconItem: NSCollectionViewItem, NSTextFieldDelegate {
     static let identifier = NSUserInterfaceItemIdentifier("IconItem")
 
     private let thumbView = NSImageView()
     private let nameLabel = NSTextField(labelWithString: "")
+    private let selection = NSView()
+    private var thumbWidth: NSLayoutConstraint!
+    private var thumbHeight: NSLayoutConstraint!
+    private var editing: FileRow?
+    private var selectedLook = false { didSet { updateSelection() } }
 
     override func loadView() {
         view = NSView()
+        selection.wantsLayer = true
+        selection.layer?.cornerRadius = 8
+        selection.isHidden = true
+        selection.translatesAutoresizingMaskIntoConstraints = false
         thumbView.imageScaling = .scaleProportionallyUpOrDown
         thumbView.translatesAutoresizingMaskIntoConstraints = false
+        thumbView.wantsLayer = true
+        thumbView.layer?.borderWidth = 1
+        thumbView.layer?.borderColor = NSColor.separatorColor.cgColor
+        thumbView.layer?.cornerRadius = 4
         nameLabel.alignment = .center
         nameLabel.font = .systemFont(ofSize: 11)
         nameLabel.lineBreakMode = .byTruncatingMiddle
         nameLabel.maximumNumberOfLines = 2
+        nameLabel.wantsLayer = true
+        nameLabel.layer?.cornerRadius = 4
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(selection)
         view.addSubview(thumbView)
         view.addSubview(nameLabel)
+        thumbWidth = thumbView.widthAnchor.constraint(equalToConstant: IconGridController.thumbnailSize.width)
+        thumbHeight = thumbView.heightAnchor.constraint(equalToConstant: IconGridController.thumbnailSize.height)
         NSLayoutConstraint.activate([
-            thumbView.topAnchor.constraint(equalTo: view.topAnchor, constant: 4),
-            thumbView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            thumbView.widthAnchor.constraint(equalToConstant: IconGridController.thumbnailSize.width),
-            thumbView.heightAnchor.constraint(equalToConstant: IconGridController.thumbnailSize.height),
-            nameLabel.topAnchor.constraint(equalTo: thumbView.bottomAnchor, constant: 4),
-            nameLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 2),
-            nameLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -2),
+            thumbView.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
+            thumbView.centerXAnchor.constraint(equalTo: view.centerXAnchor), thumbWidth, thumbHeight,
+            selection.centerXAnchor.constraint(equalTo: thumbView.centerXAnchor),
+            selection.centerYAnchor.constraint(equalTo: thumbView.centerYAnchor),
+            selection.widthAnchor.constraint(equalTo: thumbView.widthAnchor, constant: 14),
+            selection.heightAnchor.constraint(equalTo: thumbView.heightAnchor, constant: 14),
+            nameLabel.topAnchor.constraint(equalTo: thumbView.bottomAnchor, constant: 6),
+            nameLabel.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 4),
+            nameLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            nameLabel.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -8),
         ])
     }
 
     func configure(entry: FileRow, thumbnail: NSImage?) {
         nameLabel.stringValue = entry.displayName
-        for constraint in thumbView.constraints where constraint.firstAttribute == .width || constraint.firstAttribute == .height {
-            constraint.constant = IconGridController.thumbnailSize.width
-        }
+        let size = IconGridController.thumbnailSize.width
+        if thumbWidth.constant != size { thumbWidth.constant = size; thumbHeight.constant = size }
         nameLabel.textColor = entry.isHidden ? .secondaryLabelColor : .labelColor
-        if let thumbnail {
-            thumbView.image = thumbnail
-        } else {
-            thumbView.image = IconCache.shared.icon(
-                forKind: entry.kind,
-                name: entry.name,
-                path: entry.path
-            )
-        }
+        thumbView.image = thumbnail ?? IconCache.shared.icon(forKind: entry.kind, name: entry.name, path: entry.path)
+        updateSelection()
     }
 
-    private var editing: FileRow?
+    private func updateSelection() {
+        let emphasized = view.window?.isKeyWindow ?? false
+        selection.isHidden = !selectedLook
+        selection.layer?.backgroundColor = emphasized
+            ? NSColor.selectedContentBackgroundColor.withAlphaComponent(0.22).cgColor
+            : NSColor.unemphasizedSelectedContentBackgroundColor.withAlphaComponent(0.22).cgColor
+        nameLabel.drawsBackground = selectedLook
+        nameLabel.backgroundColor = selectedLook
+            ? (emphasized ? .selectedContentBackgroundColor : .unemphasizedSelectedContentBackgroundColor)
+            : .clear
+        nameLabel.textColor = selectedLook ? .alternateSelectedControlTextColor
+            : (nameLabel.stringValue.isEmpty ? .labelColor : .labelColor)
+    }
 
     func editName(_ row: FileRow) {
         editing = row
@@ -321,11 +346,7 @@ final class IconItem: NSCollectionViewItem, NSTextFieldDelegate {
     }
 
     override var isSelected: Bool {
-        didSet {
-            view.layer?.backgroundColor = isSelected
-                ? NSColor.selectedContentBackgroundColor.withAlphaComponent(0.35).cgColor
-                : NSColor.clear.cgColor
-        }
+        didSet { selectedLook = isSelected }
     }
 }
 
