@@ -1378,8 +1378,18 @@ struct FileDeletion {
     }
 
     func trash(_ paths: [String], in window: NSWindow) {
-        revalidate(paths) { surviving in
-            performTrash(surviving, in: window)
+        guard !paths.isEmpty else { return }
+        let proceed = {
+            revalidate(paths) { surviving in performTrash(surviving, in: window) }
+        }
+        guard AppSettings.shared.confirmTrash else { proceed(); return }
+        let alert = NSAlert()
+        alert.messageText = "将所选的 \(paths.count) 个项目移到废纸篓吗？"
+        alert.informativeText = "可以在「文件」菜单中撤销删除。"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "移到废纸篓").hasDestructiveAction = true
+        alert.beginSheetModal(for: window) { result in
+            if result == .alertSecondButtonReturn { proceed() }
         }
     }
 

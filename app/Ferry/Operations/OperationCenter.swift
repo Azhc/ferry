@@ -23,6 +23,14 @@ struct OperationItem: Identifiable {
     var state: State = .running
     /// 额外说明（例如「冲突已自动跳过」）。
     var note: String?
+    var keptBoth = 0
+    var autoSkipped = 0
+    var conflictSummary: String? {
+        var messages: [String] = []
+        if keptBoth > 0 { messages.append("已按设置保留两者（\(keptBoth) 个同名项目）") }
+        if autoSkipped > 0 { messages.append("已按设置跳过 \(autoSkipped) 个同名项目") }
+        return messages.isEmpty ? nil : messages.joined(separator: "，")
+    }
 
     /// 按最近速度估算的剩余秒数（速度为 0 时返回 nil）。
     var estimatedSecondsRemaining: Double? {
@@ -163,8 +171,17 @@ final class OperationCenter: ObservableObject {
             items[index].bytesPerSecond = progress.bytesPerSecond
 
         case .conflict(let taskID, let source, let destination, let reply):
-            // 改挂在窗口上的 sheet：不阻塞主线程，其他窗口/标签仍可操作。
-            presentConflict(taskID: taskID, source: source, destination: destination, reply: reply)
+            guard let index = index(of: taskID) else { reply(.cancel); return }
+            switch AppSettings.shared.conflictDefault {
+            case .ask:
+                presentConflict(taskID: taskID, source: source, destination: destination, reply: reply)
+            case .keepBoth:
+                items[index].keptBoth += 1
+                reply(.keepBoth)
+            case .skip:
+                items[index].autoSkipped += 1
+                reply(.skip)
+            }
 
         case .note(let taskID, let text):
             if let index = index(of: taskID) {

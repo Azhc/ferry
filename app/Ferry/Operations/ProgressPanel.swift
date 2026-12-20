@@ -32,7 +32,7 @@ struct ProgressPanel: View {
                 Text(current.title)
                     .font(.system(size: 11))
                     .lineLimit(1)
-                Text(speedText(current))
+                Text(current.conflictSummary ?? speedText(current))
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
@@ -103,7 +103,7 @@ struct ProgressPanel: View {
                             if !item.isFinished {
                                 ProgressView(value: item.fraction)
                                     .frame(width: 100)
-                                Text(item.note ?? speedText(item))
+                                Text(item.conflictSummary ?? item.note ?? speedText(item))
                                     .font(.system(size: 10))
                                     .foregroundStyle(.secondary)
                                     .monospacedDigit()
@@ -165,6 +165,8 @@ struct ProgressPanel: View {
         case .running, .paused:
             return item.title
         case .done(let copied, let skipped):
+            let summary = [item.note, item.conflictSummary].compactMap({ $0 }).joined(separator: " · ")
+            if !summary.isEmpty { return summary }
             if skipped > 0 {
                 return "完成（\(copied) 项，跳过 \(skipped) 项）"
             }
