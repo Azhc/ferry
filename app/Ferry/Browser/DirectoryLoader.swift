@@ -25,7 +25,9 @@ final class DirectoryLoader: ObservableObject {
     @Published private(set) var modelVersion: UInt64 = 0
 
     /// 是否显示隐藏文件（⌘⇧. 切换）。换目录后仍然生效。
-    private(set) var showHidden: Bool = false
+    private let viewQueue = DispatchQueue(label: "Ferry.directory-display", qos: .userInitiated)
+    private var showHidden = false
+    private var foldersFirst = true
 
     private var handle: DirectoryHandle?
     /// 每次 open 递增；事件必须带上当前代号才被接受，避免旧目录的回调串进新列表。
@@ -75,9 +77,7 @@ final class DirectoryLoader: ObservableObject {
         observerBox = box
         let callStart = Date()
         handle = openDirectory(path: path, observer: box)
-        if showHidden {
-            handle?.setShowHidden(show: true)
-        }
+        if showHidden || !foldersFirst { updateDisplay() }
         let callMs = Date().timeIntervalSince(callStart) * 1000
         if callMs > 1 {
             NSLog("Ferry openDirectory() 调用本身: %.1f ms", callMs)
@@ -115,17 +115,19 @@ final class DirectoryLoader: ObservableObject {
         handle.sort(column: column, ascending: ascending)
     }
 
-    /// 显示/隐藏以点开头的文件（⌘⇧.）。Rust 侧重排视图，这里丢掉页缓存并刷新。
-    func setShowHidden(_ show: Bool) {
-        guard show != showHidden else { return }
-        showHidden = show
+    func setDisplay(hidden: Bool, foldersFirst: Bool) {
+        guard hidden != showHidden || foldersFirst != self.foldersFirst else { return }
+        showHidden = hidden
+        self.foldersFirst = foldersFirst
+        updateDisplay()
+    }
+
+    private func updateDisplay() {
         guard let handle else { return }
-        handle.setShowHidden(show: show)
-        pages.removeAll()
-        pageOrder.removeAll()
-        rowCount = Int(handle.len())
-        pendingChanges = nil
-        revision += 1
+        viewQueue.async { [showHidden, foldersFirst] in
+            handle.setShowHidden(show: showHidden)
+            handle.setFoldersFirst(on: foldersFirst)
+        }
     }
 
     /// 过滤：同样后台算，回调 `.viewChanged` 后生效。
@@ -168,6 +170,7 @@ final class DirectoryLoader: ObservableObject {
         }
         switch event {
         case .batch(let total, let version):
+            guard version > modelVersion else { return }
             modelVersion = version
             rowCount = Int(total)
             if !firstBatchLogged {
@@ -182,7 +185,7 @@ final class DirectoryLoader: ObservableObject {
             pages.removeAll()
             pageOrder.removeAll()
         case .finished(let total):
-            rowCount = Int(total)
+            rowCount = Int(handle?.len() ?? total)
             isLoading = false
             pages.removeAll()
             pageOrder.removeAll()
@@ -193,6 +196,7 @@ final class DirectoryLoader: ObservableObject {
             isLoading = false
             rowCount = 0
         case .rowsChanged(let changes, let version, let reportedTotal):
+            guard version > modelVersion else { return }
             modelVersion = version
             // 增量刷新：Rust 已把新数据排好序，这里只丢掉页缓存。
             // 总行数用回调里带的值（与变化同一时刻算出的）。
@@ -229,6 +233,7 @@ final class DirectoryLoader: ObservableObject {
                       Date().timeIntervalSince(started) * 1000, Int(total))
             }
         case .rescan(let total, let version):
+            guard version > modelVersion else { return }
             // 变化范围不明：整表重读（Rust 已经在后台把模型换掉了）。
             modelVersion = version
             rowCount = Int(total)

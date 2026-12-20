@@ -253,7 +253,7 @@ struct TabContentView: View {
     @State private var goneNotice: String?
     @StateObject private var batchCoordinator = BatchRenameCoordinator.shared
     /// 选中项的路径，供右侧预览窗格使用。
-    @State private var selectedPath: String?
+    @State private var selection: [FileRow] = []
 
     var body: some View {
         VStack(spacing: 0) {
@@ -261,6 +261,11 @@ struct TabContentView: View {
             Divider()
             content
             ProgressPanel(center: operations)
+            if settings.showStatusBar {
+                Divider()
+                Text("\(loader.rowCount) 项").font(.caption).foregroundStyle(.secondary)
+                    .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+            }
         }
         .navigationTitle((browser.currentPath as NSString).lastPathComponent)
         .navigationSubtitle(loader.isLoading ? "正在读取…" : "\(loader.rowCount) 项")
@@ -272,7 +277,7 @@ struct TabContentView: View {
             prepareFolderSizes()
             loadIfNeeded()
         }
-        .onChange(of: loader.path) { _, _ in selectedPath = nil }
+        .onChange(of: loader.path) { _, _ in selection = [] }
         .onChange(of: loader.directoryGone) { _, gone in
             guard gone else { return }
             // 当前目录被删除或改名：退到上一级并提示。
@@ -344,7 +349,7 @@ struct TabContentView: View {
                         loader: loader,
                         onEnterFolder: { path in browser.enter(folder: path) },
                         onOpenFile: { path in NSWorkspace.shared.open(URL(fileURLWithPath: path)) },
-                        onSelectionChanged: { rows in selectedPath = rows.first?.path }
+                        onSelectionChanged: { rows in selection = rows }
                     )
                 } else {
                     FileListView(
@@ -354,12 +359,12 @@ struct TabContentView: View {
                         onOpenFile: { path in NSWorkspace.shared.open(URL(fileURLWithPath: path)) },
                         operations: operations,
                         onRequestReload: { reloadAfterOperation() },
-                        onSelectionChanged: { rows in selectedPath = rows.first?.path }
+                        onSelectionChanged: { rows in selection = rows }
                     )
                 }
                 if settings.showPreview {
                     Divider()
-                    PreviewPane(path: selectedPath)
+                    PreviewPane(rows: selection)
                         .frame(minWidth: 220, idealWidth: 300, maxWidth: 460)
                 }
             }

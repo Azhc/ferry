@@ -30,6 +30,23 @@ final class FileListController: NSObject {
     private var editingRow: Int = -1
     /// 已应用到表格上的 loader.revision，用来跳过重复刷新。
     private var appliedRevision: Int = -1
+    private var appliedFormat: [String] = []
+
+    func applyFormat(_ settings: AppSettings) {
+        let format = [settings.rowDensity.rawValue, settings.dateStyle.rawValue, settings.sizeUnit.rawValue,
+                      settings.folderSizeMode.rawValue, String(settings.showExtensions)]
+        guard format != appliedFormat else { return }
+        let modeChanged = !appliedFormat.isEmpty && appliedFormat[3] != format[3]
+        appliedFormat = format
+        tableView.rowHeight = settings.rowHeight
+        reloadVisibleRows()
+        if modeChanged {
+            DispatchQueue.main.async { [weak self] in
+                FolderSizeStore.shared.cancel()
+                self?.prefetchFolderSizesIfNeeded()
+            }
+        }
+    }
     /// 上次刷新时表格的行数，行数变了要整表刷新。
     private var appliedRowCount: Int = -1
     /// 上一次应用的模型版本号，用来校验增量事件是否连续。
@@ -125,7 +142,7 @@ final class FileListController: NSObject {
         // 不用系统交替背景：macOS 26 会把列表下方的空白区域也铺成条纹，
         // 看起来像有一堆空行。改用 FileRowView 只给真实的行上色。
         tableView.usesAlternatingRowBackgroundColors = false
-        tableView.rowHeight = 24
+        tableView.rowHeight = AppSettings.shared.rowHeight
         tableView.usesAutomaticRowHeights = false
         tableView.allowsMultipleSelection = true
         tableView.allowsColumnReordering = true
@@ -242,11 +259,13 @@ final class FileListController: NSObject {
         editingRow = row
         // 默认只选中扩展名前的部分（Finder/资源管理器都是这样）。
         let name = entry.name
+        let field = (tableView.view(atColumn: 0, row: row, makeIfNecessary: true) as? NSTableCellView)?.textField
+        field?.stringValue = name
         let stemLength: Int
         if let dotIndex = name.lastIndex(of: "."), dotIndex != name.startIndex {
-            stemLength = name.distance(from: name.startIndex, to: dotIndex)
+            stemLength = name[..<dotIndex].utf16.count
         } else {
-            stemLength = name.count
+            stemLength = name.utf16.count
         }
         tableView.editColumn(0, row: row, with: nil, select: true)
         // editColumn 之后 textField 才存在，选中前缀部分。
@@ -679,6 +698,14 @@ final class FileListController: NSObject {
     func prefetchFolderSizesIfNeeded() {
         let total = loader?.rowCount ?? 0
         guard total > 0 else { return }
+        switch AppSettings.shared.folderSizeMode {
+        case .hidden: return
+        case .selected:
+            let paths = selectedRows.filter { $0.kind == .dir || $0.kind == .package }.map(\.path)
+            FolderSizeStore.shared.request(paths: paths)
+            return
+        case .automatic: break
+        }
         let limit = min(total, 300)
         var folders: [String] = []
         for index in 0..<limit {
@@ -795,7 +822,10 @@ extension FileListController: NSTableViewDelegate {
 
         switch identifier.rawValue {
         case "name":
-            cell.textField?.stringValue = entry.name
+            cell.textField?.stringValue = entry.displayName
+            let iconSide = AppSettings.shared.rowHeight - 8
+            cell.imageView?.constraints.filter { $0.firstAttribute == .width || $0.firstAttribute == .height }
+                .forEach { $0.constant = iconSide }
             cell.textField?.isEditable = true
             cell.textField?.delegate = self
             cell.imageView?.image = IconCache.shared.icon(
@@ -823,6 +853,8 @@ extension FileListController: NSTableViewDelegate {
     /// 大小列文字：文件夹显示算出来的大小，没算完显示「计算中…」。
     private func sizeText(for entry: FileRow) -> String {
         if entry.kind == .dir || entry.kind == .package {
+            let mode = AppSettings.shared.folderSizeMode
+            guard mode != .hidden, mode != .selected || selectedPaths.contains(entry.path) else { return "—" }
             if let bytes = FolderSizeStore.shared.sizes[entry.path] {
                 return Self.formatSize(bytes)
             }
@@ -956,6 +988,10 @@ extension FileListController: NSTableViewDelegate {
         if !isApplyingChanges {
             selectedPaths = selectedRows.map(\.path)
         }
+        if AppSettings.shared.folderSizeMode == .selected {
+            prefetchFolderSizesIfNeeded()
+            reloadVisibleSizes()
+        }
         onSelectionChanged?(selectedRows)
     }
 
@@ -1027,18 +1063,31 @@ extension FileListController: NSTableViewDelegate {
     static func formatDate(_ ms: Int64) -> String {
         guard ms > 0 else { return "—" }
         let date = Date(timeIntervalSince1970: Double(ms) / 1000)
-        return dateFormatter.string(from: date)
+        switch AppSettings.shared.dateStyle {
+        case .relative: return relativeDate.string(from: date)
+        case .full: return fullDate.string(from: date)
+        case .numeric: return numericDate.string(from: date)
+        }
     }
 
-    private static let dateFormatter: DateFormatter = {
+    private static let relativeDate: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateStyle = .medium
         formatter.timeStyle = .short
+        formatter.doesRelativeDateFormatting = true
         return formatter
     }()
+    private static let fullDate = formatter("yyyy年M月d日 HH:mm")
+    private static let numericDate = formatter("yyyy-MM-dd HH:mm")
+    private static func formatter(_ pattern: String) -> DateFormatter {
+        let result = DateFormatter()
+        result.dateFormat = pattern
+        return result
+    }
 
     static func formatSize(_ bytes: UInt64) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
+        ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes),
+                                  countStyle: AppSettings.shared.sizeUnit == .binary ? .binary : .file)
     }
 
     static func kindLabel(_ kind: FfiEntryKind) -> String {
@@ -1125,7 +1174,7 @@ extension FileListController: NSTextFieldDelegate {
         // 取消、名字没变、或只剩空白：都回填原值并重画这一行，
         // 否则单元格里会留着编辑框里的内容（按 Esc 时看起来像文件名变成了空格）。
         if cancelled || newName.isEmpty || newName == entry.name {
-            field.stringValue = entry.name
+            field.stringValue = entry.displayName
             tableView.reloadData(
                 forRowIndexes: IndexSet(integer: row),
                 columnIndexes: IndexSet(integer: 0)
@@ -1179,6 +1228,7 @@ struct FileListView: NSViewRepresentable {
     var onSelectionChanged: (([FileRow]) -> Void)? = nil
     /// 阶段 7：文件夹大小算完要重画对应行。
     @ObservedObject private var folderSizes = FolderSizeStore.shared
+    @ObservedObject private var settings = AppSettings.shared
 
     func makeCoordinator() -> FileListController {
         FileListController()
@@ -1199,6 +1249,7 @@ struct FileListView: NSViewRepresentable {
             changes: loader.pendingChanges,
             modelVersion: loader.modelVersion
         )
+        controller.applyFormat(settings)
         controller.refreshSizesIfNeeded(revision: folderSizes.revision)
     }
 
@@ -1379,4 +1430,8 @@ struct FileDeletion {
         }
     }
 
+}
+
+extension FileRow {
+    @MainActor var displayName: String { AppSettings.shared.displayName(name, directory: kind == .dir) }
 }

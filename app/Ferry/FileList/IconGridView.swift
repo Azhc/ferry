@@ -37,8 +37,12 @@ final class IconGridController: NSObject {
     private var appliedRevision = -1
     private var appliedRowCount = -1
 
-    static let itemSize = NSSize(width: 96, height: 108)
-    static let thumbnailSize = NSSize(width: 64, height: 64)
+    static var thumbnailSize: NSSize {
+        let size = CGFloat(AppSettings.shared.iconSize)
+        return NSSize(width: size, height: size)
+    }
+    static var itemSize: NSSize { NSSize(width: thumbnailSize.width + 32, height: thumbnailSize.height + 48) }
+    private var format: (Int, Bool) = (0, false)
 
     override init() {
         super.init()
@@ -91,7 +95,11 @@ final class IconGridController: NSObject {
 
     /// SwiftUI 每次更新都会调；数据版本变了才刷新。
     func refreshIfNeeded(revision: Int, rowCount: Int) {
-        guard revision != appliedRevision || rowCount != appliedRowCount else { return }
+        let next = (AppSettings.shared.iconSize, AppSettings.shared.showExtensions)
+        guard revision != appliedRevision || rowCount != appliedRowCount || format != next else { return }
+        format = next
+        (collectionView.collectionViewLayout as? NSCollectionViewFlowLayout)?.itemSize = Self.itemSize
+        collectionView.collectionViewLayout?.invalidateLayout()
         appliedRevision = revision
         appliedRowCount = rowCount
         // 行集合变了，旧缩略图可能对不上号，清掉重来。
@@ -131,18 +139,20 @@ final class IconGridController: NSObject {
         if let entry = loader?.row(at: row), entry.isDataless { return }
         let scale = collectionView.window?.backingScaleFactor ?? 2
         let request = QLThumbnailGenerator.Request(
-            fileAt: URL(fileURLWithPath: path),
+            fileAt: URL(fileURLWithPath: path, isDirectory: false),
             size: Self.thumbnailSize,
             scale: scale,
             representationTypes: .thumbnail
         )
+        let requestID = ObjectIdentifier(request)
         pending[row] = request
         QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { [weak self] representation, _ in
             guard let self, let representation else {
-                Task { @MainActor in self?.pending[row] = nil }
+                Task { @MainActor in if self?.pending[row].map(ObjectIdentifier.init) == requestID { self?.pending[row] = nil } }
                 return
             }
             Task { @MainActor in
+                guard self.pending[row].map(ObjectIdentifier.init) == requestID else { return }
                 self.pending[row] = nil
                 self.thumbnails[row] = representation.nsImage
                 let indexPath = IndexPath(item: row, section: 0)
@@ -269,7 +279,10 @@ final class IconItem: NSCollectionViewItem, NSTextFieldDelegate {
     }
 
     func configure(entry: FileRow, thumbnail: NSImage?) {
-        nameLabel.stringValue = entry.name
+        nameLabel.stringValue = entry.displayName
+        for constraint in thumbView.constraints where constraint.firstAttribute == .width || constraint.firstAttribute == .height {
+            constraint.constant = IconGridController.thumbnailSize.width
+        }
         nameLabel.textColor = entry.isHidden ? .secondaryLabelColor : .labelColor
         if let thumbnail {
             thumbView.image = thumbnail
@@ -298,7 +311,7 @@ final class IconItem: NSCollectionViewItem, NSTextFieldDelegate {
         editing = nil
         nameLabel.isEditable = false
         let proposed = nameLabel.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        nameLabel.stringValue = row.name
+        nameLabel.stringValue = row.displayName
         guard notification.userInfo?["NSTextMovement"] as? Int != NSTextMovement.cancel.rawValue,
               !proposed.isEmpty, proposed != row.name else { return }
         Task {
@@ -319,6 +332,7 @@ final class IconItem: NSCollectionViewItem, NSTextFieldDelegate {
 /// SwiftUI 包装：滚动时补生成/取消缩略图。
 struct IconGridView: NSViewRepresentable {
     @ObservedObject var loader: DirectoryLoader
+    @ObservedObject private var settings = AppSettings.shared
     let onEnterFolder: (String) -> Void
     let onOpenFile: (String) -> Void
     var onSelectionChanged: (([FileRow]) -> Void)? = nil

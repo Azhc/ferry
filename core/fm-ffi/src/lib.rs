@@ -282,6 +282,19 @@ impl DirectoryHandle {
         });
     }
 
+    /// 与隐藏项切换一样改变整个视图，使用现有的版本回调通知所有调用方。
+    pub fn set_folders_first(&self, on: bool) {
+        let (total, version) = {
+            let Ok(mut model) = self.inner.write() else { return };
+            model.set_folders_first(on);
+            (model.len() as u64, self.bump_version())
+        };
+        let observer = self.observer.lock().ok().and_then(|slot| slot.clone());
+        if let Some(observer) = observer {
+            observer.on_view_changed(total, version);
+        }
+    }
+
     /// 是否显示隐藏文件。
     pub fn set_show_hidden(&self, show: bool) {
         if let Ok(mut model) = self.inner.write() {
@@ -1005,15 +1018,16 @@ fn start_watching(
                 let Ok(entries) = fm_core::list_dir_all_fallback(&watch_dir) else {
                     return;
                 };
-                let model = fm_core::DirectoryModel::new(entries);
-                let total = model.len() as u64;
-                let show_hidden = watched.inner.read().map(|m| m.show_hidden()).unwrap_or(false);
-                if let Ok(mut current) = watched.inner.write() {
+                let mut model = fm_core::DirectoryModel::new(entries);
+                let (total, version) = {
+                    let Ok(mut current) = watched.inner.write() else { return };
+                    model.set_show_hidden(current.show_hidden());
+                    model.set_folders_first(current.folders_first());
+                    model.set_filter(current.filter());
+                    model.sort(current.sort_column(), current.ascending());
                     *current = model;
-                    current.set_show_hidden(show_hidden);
-                }
-                let version = watched.bump_version();
-                let total = watched.len().max(total);
+                    (current.len() as u64, watched.bump_version())
+                };
                 watch_observer.on_rescan(total, version);
             }
             fm_core::WatchEvent::DirectoryGone => {

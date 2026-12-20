@@ -306,3 +306,35 @@ fn installing_stale_view_after_deletions_does_not_panic() {
     // 重算后仍按新排序（Size 降序；等大按名称降序）
     assert_eq!(rows[0].name, "f09.txt");
 }
+
+#[test]
+fn folder_priority_survives_direction_and_all_columns() {
+    let mut model = DirectoryModel::new(vec![
+        entry("z", EntryKind::Dir, None, 5),
+        entry("a", EntryKind::File, Some(0), 1),
+        entry("b", EntryKind::File, Some(8), 8),
+    ]);
+    for column in [SortColumn::Name, SortColumn::Size, SortColumn::Modified, SortColumn::Kind] {
+        for ascending in [true, false] {
+            model.sort(column, ascending);
+            assert_eq!(model.row(0).unwrap().name, "z");
+        }
+    }
+}
+
+#[test]
+fn mixed_folders_use_normal_name_and_size_order() {
+    let mut model = DirectoryModel::new(vec![
+        entry("b", EntryKind::Dir, None, 0),
+        entry("a", EntryKind::File, Some(0), 1),
+        entry("c", EntryKind::File, Some(8), 2),
+    ]);
+    let (stale, generation) = model.compute_view(SortColumn::Name, true, "");
+    model.set_folders_first(false);
+    model.install_view(stale, SortColumn::Name, true, generation);
+    assert_eq!(names(&model), ["a", "b", "c"]);
+    model.sort(SortColumn::Size, false);
+    assert_eq!(names(&model), ["c", "b", "a"]);
+    model.set_folders_first(true);
+    assert_eq!(names(&model), ["b", "c", "a"]);
+}

@@ -51,7 +51,7 @@ final class AppSettings: ObservableObject {
     @Published var returnKeyAction: ReturnKey { didSet { defaults.set(returnKeyAction.rawValue, forKey: "FerryReturnKeyAction") } }
     @Published var bareDeleteTrashes: Bool { didSet { defaults.set(bareDeleteTrashes, forKey: "FerryBareDeleteTrashes") } }
     @Published var alwaysShowTabBar: Bool { didSet { defaults.set(alwaysShowTabBar, forKey: "FerryAlwaysShowTabBar") } }
-    @Published var appearance: Appearance { didSet { defaults.set(appearance.rawValue, forKey: "FerryAppearance") } }
+    @Published var appearance: Appearance { didSet { defaults.set(appearance.rawValue, forKey: "FerryAppearance"); if NSApp != nil { applyAppearance() } } }
     @Published var iconView: Bool { didSet { defaults.set(iconView, forKey: "FerryIconView") } }
     @Published var showHidden: Bool { didSet { defaults.set(showHidden, forKey: "FerryShowHidden") } }
     @Published var showExtensions: Bool { didSet { defaults.set(showExtensions, forKey: "FerryShowExtensions") } }
@@ -101,6 +101,22 @@ final class AppSettings: ObservableObject {
         treeAutoReveal = defaults.bool(forKey: "FerryTreeAutoReveal")
         confirmTrash = defaults.bool(forKey: "FerryConfirmTrash")
         conflictDefault = Conflict(rawValue: defaults.string(forKey: "FerryConflictDefault") ?? "") ?? .ask
+    }
+
+    var rowHeight: CGFloat {
+        switch rowDensity { case .compact: return 20; case .standard: return 24; case .spacious: return 28 }
+    }
+
+    func applyAppearance() {
+        switch appearance {
+        case .system: NSApp.appearance = nil
+        case .light: NSApp.appearance = NSAppearance(named: .aqua)
+        case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+
+    func displayName(_ name: String, directory: Bool = false) -> String {
+        showExtensions || directory ? name : (name as NSString).deletingPathExtension
     }
 
     func resetAll() {

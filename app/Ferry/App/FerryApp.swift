@@ -7,6 +7,7 @@ struct FerryApp: App {
     var body: some Scene {
         WindowGroup("Ferry") {
             ContentView()
+                .onAppear { settings.applyAppearance() }
                 .frame(minWidth: 760, minHeight: 460)
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     Clipboard.shared.discardIfChanged()

@@ -36,8 +36,9 @@ final class TabStore: ObservableObject {
         } else {
             restore(fallbackPath: initialPath)
         }
-        settingsSubscription = AppSettings.shared.$showHidden.sink { [weak self] show in
-            self?.tabs.forEach { $0.loader.setShowHidden(show) }
+        settingsSubscription = AppSettings.shared.$showHidden.combineLatest(AppSettings.shared.$foldersFirst)
+            .sink { [weak self] show, first in
+                self?.tabs.forEach { $0.loader.setDisplay(hidden: show, foldersFirst: first) }
         }
     }
 
@@ -107,7 +108,7 @@ final class TabStore: ObservableObject {
 
     /// 把某个标签的路径变化转发给 TabStore，让标签栏跟着更新。
     private func observe(_ tab: Tab) {
-        tab.loader.setShowHidden(AppSettings.shared.showHidden)
+        tab.loader.setDisplay(hidden: AppSettings.shared.showHidden, foldersFirst: AppSettings.shared.foldersFirst)
         cancellables[tab.id] = tab.browser.objectWillChange.sink { [weak self] _ in
             guard let self else { return }
             self.objectWillChange.send()

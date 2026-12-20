@@ -42,7 +42,7 @@ impl RowChanges {
 /// 一个目录的完整数据模型。
 ///
 /// 排序与过滤在 Rust 侧完成；界面按页调用 [`DirectoryModel::rows`] 取数据。
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct DirectoryModel {
     /// 全量条目，顺序为「读入顺序」。
     entries: Vec<FileEntry>,
@@ -57,6 +57,7 @@ pub struct DirectoryModel {
     filter_lower: String,
     /// 是否显示隐藏文件（点开头的名字、带 hidden 标志的）。默认不显示，与 Finder 一致。
     show_hidden: bool,
+    folders_first: bool,
     /// 条目列表的代号：每增删条目 +1。
     ///
     /// 排序 / 过滤在锁外算好视图再拿写锁装回；如果这期间实时更新增删过条目，
@@ -64,7 +65,21 @@ pub struct DirectoryModel {
     entries_generation: u64,
 }
 
+impl Default for DirectoryModel {
+    fn default() -> Self { Self::new(Vec::new()) }
+}
+
 impl DirectoryModel {
+    pub fn folders_first(&self) -> bool { self.folders_first }
+
+    pub fn set_folders_first(&mut self, on: bool) {
+        if self.folders_first != on {
+            self.folders_first = on;
+            self.entries_generation += 1;
+            self.rebuild_view();
+        }
+    }
+
     pub fn new(entries: Vec<FileEntry>) -> Self {
         let keys = entries.iter().map(|e| SortKey::new(&e.name)).collect();
         let view = (0..entries.len()).collect();
@@ -77,6 +92,7 @@ impl DirectoryModel {
             filter: String::new(),
             filter_lower: String::new(),
             show_hidden: false,
+            folders_first: true,
             entries_generation: 0,
         };
         model.rebuild_view();
@@ -150,6 +166,7 @@ impl DirectoryModel {
             return;
         }
         self.show_hidden = show;
+        self.entries_generation += 1;
         self.rebuild_view();
     }
 
@@ -391,66 +408,25 @@ impl DirectoryModel {
         let keys = &self.keys;
         let entries = &self.entries;
 
-        // 预计算比较用的辅助键，避免比较时反复取值。
-        match column {
-            SortColumn::Name => {
-                let cmp = |&a: &usize, &b: &usize| {
-                    let folder_a = entries[a].kind.is_folder_for_sort();
-                    let folder_b = entries[b].kind.is_folder_for_sort();
-                    folder_b
-                        .cmp(&folder_a) // 文件夹在前
-                        .then_with(|| keys[a].cmp(&keys[b]))
-                        .then_with(|| entries[a].name.cmp(&entries[b].name))
-                };
-                if parallel {
-                    view.par_sort_unstable_by(cmp);
-                } else {
-                    view.sort_unstable_by(cmp);
-                }
+        let compare = |&a: &usize, &b: &usize| {
+            if self.folders_first {
+                let priority = entries[b].kind.is_folder_for_sort().cmp(&entries[a].kind.is_folder_for_sort());
+                if priority != Ordering::Equal { return priority; }
             }
-            SortColumn::Modified => {
-                let cmp = |&a: &usize, &b: &usize| {
-                    entries[a]
-                        .modified_ms
-                        .cmp(&entries[b].modified_ms)
-                        .then_with(|| keys[a].cmp(&keys[b]))
-                };
-                if parallel {
-                    view.par_sort_unstable_by(cmp);
-                } else {
-                    view.sort_unstable_by(cmp);
-                }
+            let order = match column {
+                SortColumn::Name => Ordering::Equal,
+                SortColumn::Modified => entries[a].modified_ms.cmp(&entries[b].modified_ms),
+                SortColumn::Kind => entries[a].kind.cmp(&entries[b].kind),
+                SortColumn::Size => entries[a].size.unwrap_or(0).cmp(&entries[b].size.unwrap_or(0)),
             }
-            SortColumn::Kind => {
-                let cmp = |&a: &usize, &b: &usize| {
-                    entries[a]
-                        .kind
-                        .cmp(&entries[b].kind)
-                        .then_with(|| keys[a].cmp(&keys[b]))
-                };
-                if parallel {
-                    view.par_sort_unstable_by(cmp);
-                } else {
-                    view.sort_unstable_by(cmp);
-                }
-            }
-            SortColumn::Size => {
-                let cmp = |&a: &usize, &b: &usize| {
-                    // 文件夹（size 为 None）按 0 处理，和 Finder 一致地聚在一起。
-                    let sa = entries[a].size.unwrap_or(0);
-                    let sb = entries[b].size.unwrap_or(0);
-                    sa.cmp(&sb).then_with(|| keys[a].cmp(&keys[b]))
-                };
-                if parallel {
-                    view.par_sort_unstable_by(cmp);
-                } else {
-                    view.sort_unstable_by(cmp);
-                }
-            }
-        }
-
-        if !ascending {
-            view.reverse();
+            .then_with(|| keys[a].cmp(&keys[b]))
+            .then_with(|| entries[a].name.cmp(&entries[b].name));
+            if ascending { order } else { order.reverse() }
+        };
+        if parallel {
+            view.par_sort_unstable_by(compare);
+        } else {
+            view.sort_unstable_by(compare);
         }
         (view, self.entries_generation)
     }
