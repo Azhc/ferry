@@ -13,6 +13,7 @@ struct FerryApp: App {
                     Clipboard.shared.discardIfChanged()
                 }
         }
+        .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             CommandGroup(replacing: .sidebar) {}
             // 复制/剪切/粘贴/全选保留系统标准的编辑菜单：它们走响应链，

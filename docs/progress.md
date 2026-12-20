@@ -97,3 +97,9 @@ xcodebuild -project app/Ferry.xcodeproj -scheme Ferry build
 - 唯一新增的 FFI 导出为 `DirectoryHandle.set_folders_first`。排序优先级覆盖四列和两个方向，首选项变化使旧排序失效。Rust 175 项测试和 Clippy 通过。树沿用子目录接口，点开头的隐藏目录通过补全接口合并。外接卷只在后台取。
 - 文件操作的自动选择逐次计数。验收遇到系统面板激活风险，改将真实 NSAlert 内容放入虚拟屏的非激活面板核对。高级页只读取已有索引，索引创建与查询在后台。缓存按钮清除 `FolderSizeStore` 并取消当前计算，底层 Rust 的路径及修改时间缓存按其原规则失效，不新增清理接口。
 - 截图在 `testdata/screenshots/ui-U2-{通用,显示,边栏,文件操作,高级}-*`。系统设置跳转、真实授权与个人索引重建不在后台验收中执行。
+
+## U3 界面打磨 · 方案
+
+保留 NavigationSplitView、NSTableView 与 NSCollectionView。先在 `ContentView` 和 `FerryApp` 迁移统一窗口工具栏，验证地址栏宽度。随后调整 `FileListView` 的列宽与类型缓存，`FolderTreeView` 改成单个带分组的源列表，新增共享的显示名缓存。`TabContentView` 统一加载、空状态、权限失败和目录消失提示，引入卷容量状态与选中汇总。`PreviewPane` 改为可调整宽度的预览与文件信息。最后处理标签交互、图标选中样式、地址栏错误、权限条和辅助功能。
+
+每项先截对照图，再用虚拟屏的测试窗口检查两套外观，构建后逐项提交。使用 macOS 14 目标编译，SDK 已确认 `ContentUnavailableView` 可用，卷容量键从 macOS 10.13 可用。只用后台任务访问文件属性和卷信息，不变更 FFI。

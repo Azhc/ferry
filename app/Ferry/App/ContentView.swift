@@ -263,12 +263,11 @@ struct TabContentView: View {
     @State private var goneNotice: String?
     @StateObject private var batchCoordinator = BatchRenameCoordinator.shared
     /// 选中项的路径，供右侧预览窗格使用。
+    @State private var detailWidth: CGFloat = 560
     @State private var selection: [FileRow] = []
 
     var body: some View {
         VStack(spacing: 0) {
-            toolbar
-            Divider()
             content
             ProgressPanel(center: operations)
             if settings.showStatusBar {
@@ -278,7 +277,12 @@ struct TabContentView: View {
             }
         }
         .navigationTitle((browser.currentPath as NSString).lastPathComponent)
-        .navigationSubtitle(loader.isLoading ? "正在读取…" : "\(loader.rowCount) 项")
+        .background {
+            GeometryReader { proxy in
+                Color.clear.onChange(of: proxy.size.width, initial: true) { _, width in detailWidth = width }
+            }
+        }
+        .toolbar { navigationTools }
         .onAppear {
             prepareFolderSizes()
             loadIfNeeded()
@@ -314,27 +318,30 @@ struct TabContentView: View {
         }
     }
 
-    private var toolbar: some View {
-        HStack(spacing: 8) {
-            Button { browser.goBack() } label: { Image(systemName: "chevron.left") }
-                .disabled(!browser.canGoBack)
-                .help("后退（⌘[ 或 ⌥←）")
-            Button { browser.goForward() } label: { Image(systemName: "chevron.right") }
-                .disabled(!browser.canGoForward)
-                .help("前进（⌘] 或 ⌥→）")
-            Button { browser.goUp() } label: { Image(systemName: "arrow.up") }
-                .disabled(browser.parentPath == nil)
-                .help("上一级（⌘↑ 或 ⌥↑）")
-
-            Divider().frame(height: 16)
-
-            AddressBarView(browser: browser, isEditing: $isEditingPath)
-
-            Spacer(minLength: 0)
+    @ToolbarContentBuilder
+    private var navigationTools: some ToolbarContent {
+        ToolbarItemGroup(placement: .navigation) {
+            Button("后退", systemImage: "chevron.left") { browser.goBack() }
+                .disabled(!browser.canGoBack).help("后退（⌘[）")
+            Button("前进", systemImage: "chevron.right") { browser.goForward() }
+                .disabled(!browser.canGoForward).help("前进（⌘]）")
+            Button("上一级", systemImage: "arrow.up") { browser.goUp() }
+                .disabled(browser.parentPath == nil).help("上一级（⌘↑）")
         }
-        .buttonStyle(.borderless)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        ToolbarItem(placement: .principal) {
+            AddressBarView(browser: browser, isEditing: $isEditingPath)
+                .frame(width: max(150, min(820, detailWidth - 345)))
+        }
+        ToolbarItemGroup(placement: .primaryAction) {
+            Picker("视图", selection: $settings.iconView) {
+                Label("列表视图", systemImage: "list.bullet").tag(false)
+                Label("图标视图", systemImage: "square.grid.2x2").tag(true)
+            }.pickerStyle(.segmented).labelsHidden().help("切换列表与图标视图（⌥⌘1）")
+            Toggle("预览窗格", systemImage: "sidebar.right", isOn: $settings.showPreview)
+                .help("显示或隐藏预览窗格（⇧⌘P）")
+            Button("搜索", systemImage: "magnifyingglass") { FocusedValuesBridge.shared.showSearch?() }
+                .help("在个人目录中搜索（⌘F）")
+        }
     }
 
     @ViewBuilder
