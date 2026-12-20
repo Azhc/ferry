@@ -30,6 +30,18 @@ import AppKit
         precondition(key(36) == .rename && key(125, .command) == .open && key(120) == .rename)
         precondition(key(51) == nil && key(117, .function) == nil && key(51, .command) == .trash)
         precondition(key(117, [.shift, .function]) == .delete)
+        // 隐藏扩展名时改名：原名有扩展名、新名没有，就补回扩展名。
+        func rename(_ typed: String, from original: String, showingExtensions: Bool) -> String {
+            FileListController.renamed(typed, from: original, showingExtensions: showingExtensions)
+        }
+        precondition(rename("notes", from: "notes.md", showingExtensions: false) == "notes.md")
+        precondition(rename("notes.md", from: "notes.md", showingExtensions: false) == "notes.md")
+        precondition(rename("notes", from: "notes", showingExtensions: false) == "notes")
+        precondition(rename("notes", from: "notes.md", showingExtensions: true) == "notes")
+        precondition(rename("draft.txt", from: "notes.md", showingExtensions: false) == "draft.txt")
+        // 新名字自带「扩展名」样式的后缀时按原样保留（Finder 也这样判断）。
+        precondition(rename("2026.12", from: "notes.md", showingExtensions: false) == "2026.12")
+        precondition(rename("周报 第1周", from: "周报 第1周.md", showingExtensions: false) == "周报 第1周.md")
         settings.resetAll()
         precondition(settings.appearance == .system && settings.foldersFirst && !settings.showHidden)
         precondition(defaults.stringArray(forKey: "FerryTabPaths") == ["/example"])

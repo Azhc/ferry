@@ -272,11 +272,23 @@ final class FileListController: NSObject {
         tableView.selectedRowIndexes.compactMap { loader?.row(at: $0) }
     }
 
+    /// 隐藏扩展名时改名：原名有扩展名、输入的新名没有，就补回原扩展名（Finder 的做法）。
+    ///
+    /// 纯字符串规则，单独抽出来方便测试。
+    nonisolated static func renamed(_ typed: String, from original: String, showingExtensions: Bool) -> String {
+        guard !showingExtensions else { return typed }
+        let ext = (original as NSString).pathExtension
+        guard !ext.isEmpty, (typed as NSString).pathExtension.isEmpty else { return typed }
+        return typed + "." + ext
+    }
+
     /// 进入行内重命名（F2 / 回车）。
     func beginRename() {
         let row = tableView.selectedRow
         guard row >= 0, let entry = loader?.row(at: row) else { return }
         editingRow = row
+        // 重新布局这一行，让名字单元格按「正在编辑」打开可编辑。
+        tableView.reloadData(forRowIndexes: IndexSet(integer: row), columnIndexes: IndexSet(integer: 0))
         // 默认只选中扩展名前的部分（Finder/资源管理器都是这样）。
         let name = entry.name
         let field = (tableView.view(atColumn: 0, row: row, makeIfNecessary: true) as? NSTableCellView)?.textField
@@ -850,7 +862,10 @@ extension FileListController: NSTableViewDelegate {
             let iconSide = AppSettings.shared.rowHeight - 8
             cell.imageView?.constraints.filter { $0.firstAttribute == .width || $0.firstAttribute == .height }
                 .forEach { $0.constant = iconSide }
-            cell.textField?.isEditable = true
+            // 平时不可编辑：只允许 beginRename() 临时打开，
+            // 否则单击已选中的行会带着「显示名」（去掉扩展名）进入编辑，
+            // 直接回车就把扩展名删掉了。
+            cell.textField?.isEditable = row == editingRow
             cell.textField?.delegate = self
             cell.imageView?.image = IconCache.shared.icon(
                 forKind: entry.kind, name: entry.name, path: entry.path
@@ -1202,9 +1217,11 @@ extension FileListController: NSTextFieldDelegate {
         let movement = (notification.userInfo?["NSTextMovement"] as? Int) ?? 0
         let cancelled = movement == NSTextMovement.cancel.rawValue
 
-        let newName = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newName = Self.renamed(typed, from: entry.name, showingExtensions: AppSettings.shared.showExtensions)
         // 取消、名字没变、或只剩空白：都回填原值并重画这一行，
         // 否则单元格里会留着编辑框里的内容（按 Esc 时看起来像文件名变成了空格）。
+        editingRow = -1
         if cancelled || newName.isEmpty || newName == entry.name {
             field.stringValue = entry.displayName
             tableView.reloadData(
