@@ -163,6 +163,10 @@ final class OperationCenter: ObservableObject {
             case .done(let copied, let skipped):
                 items[index].state = .done(copied: copied, skipped: skipped)
                 items[index].doneBytes = items[index].totalBytes
+            case .partiallyDone(let copied, let skipped, let warnings):
+                items[index].state = .done(copied: copied, skipped: skipped)
+                items[index].doneBytes = items[index].totalBytes
+                items[index].note = warnings.joined(separator: "；")
             case .cancelled:
                 items[index].state = .cancelled
             case .failed(let message):

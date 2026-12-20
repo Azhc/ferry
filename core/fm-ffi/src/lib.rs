@@ -1512,6 +1512,7 @@ pub struct FfiOpProgress {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiOpOutcome {
     Done { copied: u64, skipped: u64 },
+    PartiallyDone { copied: u64, skipped: u64, warnings: Vec<String> },
     Cancelled,
     Failed { message: String },
 }
@@ -1612,6 +1613,9 @@ impl fm_core::OpObserver for ObserverAdapter {
     fn on_finished(&self, outcome: OpOutcome) {
         let ffi = match outcome {
             OpOutcome::Done { copied, skipped } => FfiOpOutcome::Done { copied, skipped },
+            OpOutcome::PartiallyDone { copied, skipped, warnings } => {
+                FfiOpOutcome::PartiallyDone { copied, skipped, warnings }
+            }
             OpOutcome::Cancelled => FfiOpOutcome::Cancelled,
             OpOutcome::Failed(message) => FfiOpOutcome::Failed { message },
         };
