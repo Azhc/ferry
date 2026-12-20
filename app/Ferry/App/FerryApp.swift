@@ -2,6 +2,8 @@ import SwiftUI
 
 @main
 struct FerryApp: App {
+    @ObservedObject private var settings = AppSettings.shared
+
     var body: some Scene {
         WindowGroup("Ferry") {
             ContentView()
@@ -24,6 +26,21 @@ struct FerryApp: App {
             CommandGroup(after: .newItem) {
                 Button("关闭标签") { FocusedValuesBridge.shared.closeTab?() }
                     .keyboardShortcut("w", modifiers: .command)
+                Divider()
+                // F2 由 FileListTableView 的 keyDown 拦截（SwiftUI 的
+                // KeyEquivalent 没有 F2），菜单项这里不设快捷键。
+                Button("重命名") { FileListRegistry.shared.active?.beginRename() }
+                Button("批量重命名…") { BatchRenameCoordinator.shared.startWithSelection() }
+                Divider()
+                Button("移到废纸篓") { FileListRegistry.shared.active?.performTrash() }
+                    .keyboardShortcut(.delete, modifiers: .command)
+                Button("永久删除…") { FileListRegistry.shared.active?.performDeletePermanently() }
+                    .keyboardShortcut(.delete, modifiers: [.command, .shift])
+                Divider()
+                // 不用 ⌘Z：那是系统 Edit 菜单的「撤销」，输入框里还要用。
+                Button("撤销删除") { FocusedValuesBridge.shared.undoTrash?() }
+                    .keyboardShortcut("z", modifiers: [.command, .option])
+                    .disabled(!TrashUndo.shared.canUndo)
             }
             // SwiftUI 默认的 Edit 菜单不会把 NSTableView 当作复制/粘贴的目标，
             // 菜单项一直是 disabled。这里换成自己的菜单项，用 sendAction 走响应链：
@@ -41,25 +58,26 @@ struct FerryApp: App {
                 Button("全选") { NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil) }
                     .keyboardShortcut("a", modifiers: .command)
             }
-            CommandMenu("显示") {
-                Button(AppSettings.shared.showHidden ? "隐藏隐藏文件" : "显示隐藏文件") {
-                    AppSettings.shared.showHidden.toggle()
-                }
-                .keyboardShortcut(".", modifiers: [.command, .shift])
-                Button(AppSettings.shared.showPreview ? "隐藏预览窗格" : "显示预览窗格") {
-                    AppSettings.shared.showPreview.toggle()
-                }
-                .keyboardShortcut("p", modifiers: [.command, .shift])
+            CommandGroup(before: .toolbar) {
+                Toggle("显示隐藏文件", isOn: $settings.showHidden)
+                    .keyboardShortcut(".", modifiers: [.command, .shift])
+                Toggle("显示预览窗格", isOn: $settings.showPreview)
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
+                Toggle("显示状态栏", isOn: $settings.showStatusBar)
                 Divider()
-                Button(AppSettings.shared.iconView ? "使用列表视图" : "使用图标视图") {
-                    AppSettings.shared.iconView.toggle()
-                }
-                .keyboardShortcut("1", modifiers: [.command, .option])
+                Toggle("列表视图", isOn: Binding(get: { !settings.iconView }, set: { _ in settings.iconView = false }))
+                Toggle("图标视图", isOn: $settings.iconView)
+                    .keyboardShortcut("1", modifiers: [.command, .option])
+                Button("放大图标") { settings.iconSize = min(160, settings.iconSize + 16) }
+                    .keyboardShortcut("+").disabled(settings.iconSize >= 160)
+                Button("缩小图标") { settings.iconSize = max(48, settings.iconSize - 16) }
+                    .keyboardShortcut("-").disabled(settings.iconSize <= 48)
+                Divider()
                 Button("取消计算文件夹大小") { FolderSizeStore.shared.cancel() }
             }
-            CommandMenu("编辑") {
+            CommandGroup(after: .pasteboard) {
                 Button("在个人目录中搜索…") { FocusedValuesBridge.shared.showSearch?() }
-                    .keyboardShortcut("f", modifiers: .command)
+                    .keyboardShortcut("f")
             }
             CommandMenu("前往") {
                 Button("后退") { FocusedValuesBridge.shared.back?() }
@@ -75,22 +93,6 @@ struct FerryApp: App {
                     .keyboardShortcut(.tab, modifiers: .control)
                 Button("上一个标签") { FocusedValuesBridge.shared.previousTab?() }
                     .keyboardShortcut(.tab, modifiers: [.control, .shift])
-            }
-            CommandMenu("文件") {
-                // F2 由 FileListTableView 的 keyDown 拦截（SwiftUI 的
-                // KeyEquivalent 没有 F2），菜单项这里不设快捷键。
-                Button("重命名") { FileListRegistry.shared.active?.beginRename() }
-                Button("批量重命名…") { BatchRenameCoordinator.shared.startWithSelection() }
-                Divider()
-                Button("移到废纸篓") { FileListRegistry.shared.active?.performTrash() }
-                    .keyboardShortcut(.delete, modifiers: .command)
-                Button("永久删除…") { FileListRegistry.shared.active?.performDeletePermanently() }
-                    .keyboardShortcut(.delete, modifiers: [.command, .shift])
-                Divider()
-                // 不用 ⌘Z：那是系统 Edit 菜单的「撤销」，输入框里还要用。
-                Button("撤销删除") { FocusedValuesBridge.shared.undoTrash?() }
-                    .keyboardShortcut("z", modifiers: [.command, .option])
-                    .disabled(!TrashUndo.shared.canUndo)
             }
         }
     }
