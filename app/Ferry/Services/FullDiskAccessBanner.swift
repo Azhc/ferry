@@ -9,20 +9,17 @@ struct FullDiskAccessBanner: View {
     var body: some View {
         if access.needsPrompt {
             HStack(spacing: 10) {
-                Image(systemName: "lock.shield")
-                    .foregroundStyle(.orange)
-                Text("Ferry 需要「完全磁盘访问权限」才能浏览所有文件夹。")
-                    .font(.callout)
-                Spacer()
+                Image(systemName: "lock.shield").foregroundStyle(.secondary)
+                Text("Ferry 需要「完全磁盘访问权限」才能浏览所有文件夹。").font(.callout)
+                Spacer(minLength: 8)
                 Button("打开系统设置") { access.openSettings() }
-                Button("稍后") { access.dismiss() }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("打开完全磁盘访问设置")
+                Button("以后再说") { access.dismiss() }.buttonStyle(.borderless)
+                    .foregroundStyle(.secondary).accessibilityLabel("以后再说")
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(Color(nsColor: .windowBackgroundColor))
-            Divider()
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, 10).padding(.top, 8)
         }
     }
 }

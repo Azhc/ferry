@@ -120,20 +120,13 @@ struct AddressBarView: View {
             }
             .padding(.horizontal, 6)
             .frame(height: 26)
-            .background(
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(Color(nsColor: .controlBackgroundColor))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 5)
-                    .stroke(errorText == nil ? Color.accentColor : Color.red, lineWidth: 1)
-            )
-
-            if let errorText {
-                Text(errorText)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.red)
-                    .padding(.leading, 6)
+            .textFieldStyle(.plain)
+            .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .controlBackgroundColor)))
+            .overlay(RoundedRectangle(cornerRadius: 5)
+                .stroke(errorText == nil ? Color(nsColor: .separatorColor) : Color.red, lineWidth: 1))
+            .popover(isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } }),
+                     arrowEdge: .bottom) {
+                if let errorText { Label(errorText, systemImage: "exclamationmark.triangle").padding(8) }
             }
         }
     }
