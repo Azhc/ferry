@@ -21,9 +21,15 @@ final class TabStore: ObservableObject {
     private var cancellables: [UUID: AnyCancellable] = [:]
     private var settingsSubscription: AnyCancellable?
 
+    private var startupFolder: String {
+        let settings = AppSettings.shared
+        if settings.startupMode == .custom, !settings.startupPath.isEmpty { return settings.startupPath }
+        return NSHomeDirectory()
+    }
+
     init(initialPath: String, ignoreSaved: Bool = false) {
-        if ignoreSaved {
-            let tab = Tab(browser: BrowserState(initialPath: initialPath), loader: DirectoryLoader())
+        if ignoreSaved || AppSettings.shared.startupMode != .restore {
+            let tab = Tab(browser: BrowserState(initialPath: ignoreSaved ? initialPath : startupFolder), loader: DirectoryLoader())
             tabs = [tab]
             observe(tab)
             selectedID = tab.id
@@ -42,9 +48,13 @@ final class TabStore: ObservableObject {
 
     @discardableResult
     func newTab(path: String? = nil) -> Tab {
-        let target = path ?? selectedTab?.browser.currentPath
-            ?? FileManager.default.homeDirectoryForCurrentUser.path
-        let tab = Tab(browser: BrowserState(initialPath: target), loader: DirectoryLoader())
+        let target: String
+        switch AppSettings.shared.newTabTarget {
+        case .home: target = NSHomeDirectory()
+        case .startup: target = startupFolder
+        case .current: target = selectedTab?.browser.currentPath ?? NSHomeDirectory()
+        }
+        let tab = Tab(browser: BrowserState(initialPath: path ?? target), loader: DirectoryLoader())
         tabs.append(tab)
         observe(tab)
         selectedID = tab.id
@@ -83,14 +93,14 @@ final class TabStore: ObservableObject {
     /// ⌃Tab：切到下一个标签。
     func selectNext() {
         guard tabs.count > 1, let selectedID,
-              let index = tabs.index(where: { $0.id == selectedID })
+              let index = tabs.firstIndex(where: { $0.id == selectedID })
         else { return }
         select(tabs[(index + 1) % tabs.count].id)
     }
 
     func selectPrevious() {
         guard tabs.count > 1, let selectedID,
-              let index = tabs.index(where: { $0.id == selectedID })
+              let index = tabs.firstIndex(where: { $0.id == selectedID })
         else { return }
         select(tabs[(index - 1 + tabs.count) % tabs.count].id)
     }
@@ -120,7 +130,7 @@ final class TabStore: ObservableObject {
     private func restore(fallbackPath: String) {
         let defaults = UserDefaults.standard
         let paths = defaults.stringArray(forKey: Self.pathsKey) ?? []
-        let usable = paths.filter { FileManager.default.fileExists(atPath: $0) }
+        let usable = paths.filter { $0.hasPrefix("/") }
         if usable.isEmpty {
             let tab = Tab(browser: BrowserState(initialPath: fallbackPath), loader: DirectoryLoader())
             tabs = [tab]

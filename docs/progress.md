@@ -83,3 +83,10 @@ xcodebuild -project app/Ferry.xcodeproj -scheme Ferry build
 - 构建产物原为 `en`，没有 `.lproj`。改成 `zh-Hans` 后开发区域与运行时语言一致，`473 bytes` 变成 `473 字节`，日期变为中文年月日，无需单独指定格式器区域。系统菜单去重后为 Ferry、文件、编辑、显示、前往、窗口、帮助。
 - `AppSettings` 登记了 26 个键，保留原来的三个布尔键。独立偏好域测试验证旧值、重建对象读取及重置时保留标签和列宽。五页表单宽 540 点。可选的系统通知、快捷键页暂不加入，避免额外权限弹窗。
 - Xcode 构建通过。`testdata/screenshots/ui-A1-语言-*`、`ui-U1-菜单-*`、`ui-U1-设置-{0…4}-*`。虚拟屏测试副本保持后台，菜单图是应用实际 NSMenu 命令的检查视图。未用全局按键或在主屏展开系统菜单。
+
+## U2 设置接入 · 方案
+
+- 通用由 `TabStore`、`FileListController` 和 `IconGridController` 处理启动优先级、新标签和键盘语义。保留 `FERRY_INITIAL_PATH` 优先，恢复标签不在主线程探测路径。
+- 显示由 `AppSettings`、`DirectoryLoader`、列表和图标视图共享。需在 `core/fm-ffi/src/lib.rs` 仅新增 `DirectoryHandle.set_folders_first`，因为所有排序列和分页索引都归 Rust 模型管理。修改前在 `fm-core` 添加升降序、混排和过期视图测试。现有回调同步所有标签。
+- 边栏用后台卷列表和隐藏设置，A4 再统一外观。文件操作在 `OperationCenter` 处理自动冲突选择，在共用废纸篓入口询问。高级页接入权限、索引、缓存与确认重置。按用户限制不增清缓存的 FFI，核对现有缓存失效机制。
+- 分组构建提交，在虚拟屏和独立偏好域复验生效与恢复。显示栏和预览先接入开关，A6、A7 继续完善内容。

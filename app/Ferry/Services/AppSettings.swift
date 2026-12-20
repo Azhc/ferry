@@ -1,9 +1,24 @@
-import Foundation
+import AppKit
 import Combine
 
 @MainActor
 final class AppSettings: ObservableObject {
     static let shared = AppSettings()
+    enum FileKey { case open, rename, trash, delete }
+    func fileKey(_ event: NSEvent) -> FileKey? {
+        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        switch event.keyCode {
+        case 120: return .rename
+        case 36 where flags.isEmpty: return returnKeyAction == .open ? .open : .rename
+        case 125 where flags == .command: return .open
+        case 51, 117:
+            if flags == .shift || flags == [.command, .shift] { return .delete }
+            if flags == .command || (flags.isEmpty && bareDeleteTrashes) { return .trash }
+            return nil
+        default: return nil
+        }
+    }
+
     enum Startup: String { case restore, home, custom }
     enum NewTab: String { case current, home, startup }
     enum ReturnKey: String { case open, rename }

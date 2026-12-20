@@ -24,6 +24,7 @@ struct SidebarItem: Identifiable, Hashable {
 }
 
 struct ContentView: View {
+    @ObservedObject private var preferences = AppSettings.shared
     @StateObject private var tabStore: TabStore
     @State private var favoriteSelection: String?
     @State private var isEditingPath = false
@@ -50,8 +51,10 @@ struct ContentView: View {
         } detail: {
             VStack(spacing: 0) {
                 FullDiskAccessBanner()
-                tabBar
-                Divider()
+                if preferences.alwaysShowTabBar || tabStore.tabs.count > 1 {
+                    tabBar
+                    Divider()
+                }
                 if let tab = tabStore.selectedTab {
                     TabContentView(
                         browser: tab.browser,

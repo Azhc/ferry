@@ -175,32 +175,19 @@ final class FileListController: NSObject {
     private func handleKey(_ event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
 
-        // F2：重命名（Windows 习惯）。
-        if event.keyCode == 120 {
+        if let action = AppSettings.shared.fileKey(event) {
             guard !selectedRows.isEmpty else { return false }
-            beginRename()
-            return true
-        }
-        // 回车：打开（Windows 资源管理器里回车是打开，不是重命名）。
-        if event.keyCode == 36 && flags.isEmpty {
-            guard tableView.selectedRow >= 0 else { return false }
-            openSelection()
+            switch action {
+            case .rename: beginRename()
+            case .open: openSelection()
+            case .trash: onTrash?(selectedRows)
+            case .delete: onDeletePermanently?(selectedRows)
+            }
             return true
         }
         // 空格：Quick Look 预览（macOS 通用习惯）。
         if event.keyCode == 49 && flags.isEmpty {
             quickLook.toggle()
-            return true
-        }
-        // ⌘⌫ 与 Delete：进废纸篓；⇧Delete：永久删除
-        let isDeleteKey = event.keyCode == 51 || event.keyCode == 117
-        if isDeleteKey {
-            guard !selectedRows.isEmpty else { return false }
-            if flags.contains(.shift) {
-                onDeletePermanently?(selectedRows)
-            } else {
-                onTrash?(selectedRows)
-            }
             return true
         }
         return false
@@ -626,7 +613,7 @@ final class FileListController: NSObject {
     }
 
     /// 打开当前选中项：文件夹进入，文件交给系统默认程序。
-    private func openSelection() {
+    func openSelection() {
         let row = tableView.selectedRow
         guard row >= 0, let loader, let entry = loader.row(at: row) else { return }
         if entry.kind == .dir {
@@ -1251,11 +1238,11 @@ struct FileListView: NSViewRepresentable {
             },
             onTrash: { [weak controller] rows in
                 guard let window = controller?.tableView.window else { return }
-                trash(rows.map(\.path), in: window)
+                FileDeletion(onRequestReload: onRequestReload).trash(rows.map(\.path), in: window)
             },
             onDeletePermanently: { [weak controller] rows in
                 guard let window = controller?.tableView.window else { return }
-                confirmDelete(rows.map(\.path), in: window)
+                FileDeletion(onRequestReload: onRequestReload).confirmDelete(rows.map(\.path), in: window)
             },
             onNewFolder: { newFolder() },
             onDropFiles: { paths, destination, copy in
@@ -1294,6 +1281,24 @@ struct FileListView: NSViewRepresentable {
         }
     }
 
+    private func newFolder() {
+        let parent = browser.currentPath
+        // 自动找一个不冲突的名字：新建文件夹、新建文件夹 2、…
+        var candidate = "新建文件夹"
+        var index = 2
+        while FileManager.default.fileExists(atPath: parent + "/" + candidate) {
+            candidate = "新建文件夹 \(index)"
+            index += 1
+        }
+        operations.newFolder(in: parent, name: candidate)
+    }
+}
+
+@MainActor
+struct FileDeletion {
+    let onRequestReload: () -> Void
+    private let operations = OperationCenter.shared
+
     /// 操作前按路径复核：文件可能已被别的程序删掉或改名。
     ///
     /// `revalidatePaths` 是磁盘访问，放到后台队列；结果回主线程。
@@ -1321,7 +1326,7 @@ struct FileListView: NSViewRepresentable {
         }
     }
 
-    private func trash(_ paths: [String], in window: NSWindow) {
+    func trash(_ paths: [String], in window: NSWindow) {
         revalidate(paths) { surviving in
             performTrash(surviving, in: window)
         }
@@ -1356,7 +1361,7 @@ struct FileListView: NSViewRepresentable {
         }
     }
 
-    private func confirmDelete(_ paths: [String], in window: NSWindow) {
+    func confirmDelete(_ paths: [String], in window: NSWindow) {
         guard !paths.isEmpty else { return }
         let alert = NSAlert()
         alert.messageText = paths.count == 1
@@ -1374,15 +1379,4 @@ struct FileListView: NSViewRepresentable {
         }
     }
 
-    private func newFolder() {
-        let parent = browser.currentPath
-        // 自动找一个不冲突的名字：新建文件夹、新建文件夹 2、…
-        var candidate = "新建文件夹"
-        var index = 2
-        while FileManager.default.fileExists(atPath: parent + "/" + candidate) {
-            candidate = "新建文件夹 \(index)"
-            index += 1
-        }
-        operations.newFolder(in: parent, name: candidate)
-    }
 }

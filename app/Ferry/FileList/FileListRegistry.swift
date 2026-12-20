@@ -11,6 +11,17 @@ final class FileListRegistry {
     static let shared = FileListRegistry()
 
     private(set) weak var active: FileListController?
+    weak var grid: IconGridController?
+
+    func perform(_ action: AppSettings.FileKey) {
+        if AppSettings.shared.iconView { grid?.perform(action); return }
+        switch action {
+        case .rename: active?.beginRename()
+        case .trash: active?.performTrash()
+        case .delete: active?.performDeletePermanently()
+        case .open: active?.openSelection()
+        }
+    }
 
     func register(_ controller: FileListController) {
         active = controller

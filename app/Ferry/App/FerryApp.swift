@@ -27,14 +27,16 @@ struct FerryApp: App {
                 Button("关闭标签") { FocusedValuesBridge.shared.closeTab?() }
                     .keyboardShortcut("w", modifiers: .command)
                 Divider()
+                Button("打开所选项目") { FileListRegistry.shared.perform(.open) }
+                    .keyboardShortcut(.downArrow, modifiers: .command)
                 // F2 由 FileListTableView 的 keyDown 拦截（SwiftUI 的
                 // KeyEquivalent 没有 F2），菜单项这里不设快捷键。
-                Button("重命名") { FileListRegistry.shared.active?.beginRename() }
+                Button("重命名") { FileListRegistry.shared.perform(.rename) }
                 Button("批量重命名…") { BatchRenameCoordinator.shared.startWithSelection() }
                 Divider()
-                Button("移到废纸篓") { FileListRegistry.shared.active?.performTrash() }
+                Button("移到废纸篓") { FileListRegistry.shared.perform(.trash) }
                     .keyboardShortcut(.delete, modifiers: .command)
-                Button("永久删除…") { FileListRegistry.shared.active?.performDeletePermanently() }
+                Button("永久删除…") { FileListRegistry.shared.perform(.delete) }
                     .keyboardShortcut(.delete, modifiers: [.command, .shift])
                 Divider()
                 // 不用 ⌘Z：那是系统 Edit 菜单的「撤销」，输入框里还要用。

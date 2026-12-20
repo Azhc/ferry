@@ -2,13 +2,27 @@ import AppKit
 import QuickLookThumbnailing
 import SwiftUI
 
+final class FileCollectionView: NSCollectionView {
+    weak var controller: IconGridController?
+    override func keyDown(with event: NSEvent) {
+        if let action = AppSettings.shared.fileKey(event) { controller?.perform(action) }
+        else { super.keyDown(with: event) }
+    }
+    override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
+        if event.clickCount == 2, indexPathForItem(at: convert(event.locationInWindow, from: nil)) != nil {
+            controller?.perform(.open)
+        }
+    }
+}
+
 /// 图标视图：NSCollectionView + QLThumbnailGenerator。
 ///
 /// 缩略图只为可见项生成，滚出视野后取消，避免一次给上万个文件排队。
 @MainActor
 final class IconGridController: NSObject {
     let scrollView = NSScrollView()
-    let collectionView = NSCollectionView()
+    let collectionView = FileCollectionView()
 
     private var loader: DirectoryLoader?
     private var onEnterFolder: ((String) -> Void)?
@@ -38,6 +52,8 @@ final class IconGridController: NSObject {
         layout.minimumLineSpacing = 12
         layout.sectionInset = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
         collectionView.collectionViewLayout = layout
+        FileListRegistry.shared.grid = self
+        collectionView.controller = self
         collectionView.isSelectable = true
         collectionView.allowsMultipleSelection = true
         collectionView.dataSource = self
@@ -157,6 +173,21 @@ final class IconGridController: NSObject {
             .compactMap { loader?.row(at: $0.item) }
     }
 
+    func perform(_ action: AppSettings.FileKey) {
+        let rows = selectedRows
+        guard let first = rows.first, let window = collectionView.window, let loader else { return }
+        let deletion = FileDeletion { loader.open(path: loader.path) }
+        switch action {
+        case .open: (first.kind == .dir ? onEnterFolder : onOpenFile)?(first.path)
+        case .rename:
+            guard rows.count == 1, let index = collectionView.selectionIndexPaths.first,
+                  let cell = collectionView.item(at: index) as? IconItem else { return }
+            cell.editName(first)
+        case .trash: deletion.trash(rows.map(\.path), in: window)
+        case .delete: deletion.confirmDelete(rows.map(\.path), in: window)
+        }
+    }
+
     var currentDirectory: String? { loader?.path }
 }
 
@@ -209,7 +240,7 @@ extension IconGridController: NSCollectionViewDelegateFlowLayout {
 }
 
 /// 一个图标格子：缩略图 + 名字。
-final class IconItem: NSCollectionViewItem {
+final class IconItem: NSCollectionViewItem, NSTextFieldDelegate {
     static let identifier = NSUserInterfaceItemIdentifier("IconItem")
 
     private let thumbView = NSImageView()
@@ -248,6 +279,31 @@ final class IconItem: NSCollectionViewItem {
                 name: entry.name,
                 path: entry.path
             )
+        }
+    }
+
+    private var editing: FileRow?
+
+    func editName(_ row: FileRow) {
+        editing = row
+        nameLabel.stringValue = row.name
+        nameLabel.isEditable = true
+        nameLabel.delegate = self
+        nameLabel.selectText(nil)
+        nameLabel.currentEditor()?.selectedRange = NSRange(location: 0, length: (row.name as NSString).deletingPathExtension.utf16.count)
+    }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        guard let row = editing else { return }
+        editing = nil
+        nameLabel.isEditable = false
+        let proposed = nameLabel.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        nameLabel.stringValue = row.name
+        guard notification.userInfo?["NSTextMovement"] as? Int != NSTextMovement.cancel.rawValue,
+              !proposed.isEmpty, proposed != row.name else { return }
+        Task {
+            let valid = await Task.detached { revalidatePaths(paths: [row.path]).first == true }.value
+            if valid { OperationCenter.shared.rename(row.path, to: proposed) }
         }
     }
 
