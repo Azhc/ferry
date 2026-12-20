@@ -716,9 +716,9 @@ fn invalidate_size_cache(changed: &[PathBuf]) {
         return;
     };
     for path in changed {
-        cache.remove(path);
-        if let Some(parent) = path.parent() {
-            cache.remove(parent);
+        // 任何子路径变化都让所有上级失效（只删直接父目录会留下过期的爷爷目录）。
+        for ancestor in path.ancestors() {
+            cache.remove(ancestor);
         }
     }
 }
