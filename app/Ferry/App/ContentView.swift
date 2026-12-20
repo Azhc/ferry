@@ -227,6 +227,8 @@ struct TabContentView: View {
     @StateObject private var batchCoordinator = BatchRenameCoordinator.shared
     /// 选中项的路径，供右侧预览窗格使用。
     @State private var detailWidth: CGFloat = 560
+    @State private var showLoading = false
+    @State private var goneBanner: String?
     @State private var selection: [FileRow] = []
 
     var body: some View {
@@ -240,6 +242,21 @@ struct TabContentView: View {
             }
         }
         .navigationTitle((browser.currentPath as NSString).lastPathComponent)
+        .onChange(of: loader.isLoading) { _, loading in
+            showLoading = false
+            guard loading else { return }
+            Task {
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                if loader.isLoading && loader.rowCount == 0 { showLoading = true }
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if let goneBanner {
+                Text(goneBanner).font(.callout).padding(10)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                    .padding(12)
+            }
+        }
         .background {
             GeometryReader { proxy in
                 Color.clear.onChange(of: proxy.size.width, initial: true) { _, width in detailWidth = width }
@@ -271,13 +288,14 @@ struct TabContentView: View {
                 operations.batchRename(in: request.directory, pairs: pairs)
             }
         }
-        .alert("文件夹已不可用", isPresented: Binding(
-            get: { goneNotice != nil },
-            set: { if !$0 { goneNotice = nil } }
-        )) {
-            Button("好", role: .cancel) { goneNotice = nil }
-        } message: {
-            Text(goneNotice ?? "")
+        .onChange(of: goneNotice) { _, notice in
+            guard let notice else { return }
+            goneNotice = nil
+            goneBanner = notice
+            Task {
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                if goneBanner == notice { goneBanner = nil }
+            }
         }
     }
 
@@ -310,18 +328,22 @@ struct TabContentView: View {
     @ViewBuilder
     private var content: some View {
         if let message = loader.errorMessage {
-            VStack(spacing: 12) {
-                Image(systemName: "lock.slash")
-                    .font(.system(size: 40))
-                    .foregroundStyle(.secondary)
-                Text(message)
-                    .font(.title3)
-                Text(browser.currentPath)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
+            ContentUnavailableView {
+                Label(message, systemImage: "lock.slash")
+            } description: {
+                Text(browser.currentPath).textSelection(.enabled)
+            } actions: {
+                Button("打开系统设置") { FullDiskAccess.shared.openSettings() }
+                Button("重试") { loader.open(path: browser.currentPath) }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if loader.isLoading && loader.rowCount == 0 && showLoading {
+            ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if loader.rowCount == 0 {
+            ContentUnavailableView {
+                Label("文件夹是空的", systemImage: "folder")
+            } description: {
+                Text("这里还没有任何项目。")
+            }
         } else {
             HStack(spacing: 0) {
                 if settings.iconView {
