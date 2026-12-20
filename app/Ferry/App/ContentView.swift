@@ -27,7 +27,7 @@ struct ContentView: View {
     @ObservedObject private var preferences = AppSettings.shared
     @StateObject private var tabStore: TabStore
     @StateObject private var volumes = MountedVolumes()
-    @State private var favoriteSelection: String?
+    @ObservedObject private var names = FolderNames.shared
     @State private var isEditingPath = false
     @State private var showSearch = false
 
@@ -41,10 +41,6 @@ struct ContentView: View {
         } else {
             _tabStore = StateObject(wrappedValue: TabStore(initialPath: home))
         }
-    }
-
-    private var sidebarItems: [SidebarItem] {
-        SidebarItem.defaults().filter { preferences.sidebarFavorites.contains($0.id) }
     }
 
     var body: some View {
@@ -115,42 +111,9 @@ struct ContentView: View {
 
     // MARK: - 侧栏
 
-    private var sidebar: some View {
-        VStack(spacing: 0) {
-            List(sidebarItems, selection: $favoriteSelection) { item in
-                Label(item.title, systemImage: item.systemImage)
-                    .tag(item.id)
-            }
-            .frame(height: CGFloat(sidebarItems.count * 30 + 16))
-            .listStyle(.sidebar)
-            .onChange(of: favoriteSelection) { _, newValue in
-                guard let newValue,
-                      let item = sidebarItems.first(where: { $0.id == newValue })
-                else { return }
-                tabStore.selectedTab?.browser.go(to: item.path)
-            }
-
-            ForEach(volumes.items.filter { preferences.sidebarShowVolumes || $0.path == "/" }) { volume in
-                Button { tabStore.selectedTab?.browser.go(to: volume.path) } label: {
-                    Label(volume.title, systemImage: volume.systemImage)
-                }.buttonStyle(.plain).padding(.vertical, 5)
-            }
-            if preferences.sidebarShowTree {
-            Divider()
-            HStack {
-                Text("文件夹")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-            }
-            .padding(.horizontal, 12)
-            .padding(.top, 6)
-            .padding(.bottom, 2)
-
-            if let tab = tabStore.selectedTab {
-                FolderTreeView(browser: tab.browser).id(preferences.showHidden)
-            }
-            } else { Spacer() }
+    @ViewBuilder private var sidebar: some View {
+        if let tab = tabStore.selectedTab {
+            FolderTreeView(browser: tab.browser, volumes: volumes)
         }
     }
 
@@ -184,7 +147,7 @@ struct ContentView: View {
         return HStack(spacing: 4) {
             Image(systemName: "folder")
                 .font(.system(size: 10))
-            Text((tab.browser.currentPath as NSString).lastPathComponent)
+            Text(preferences.displayName(names.name(tab.browser.currentPath)))
                 .font(.system(size: 11))
                 .lineLimit(1)
             Button {

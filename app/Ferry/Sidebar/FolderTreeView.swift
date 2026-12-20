@@ -1,242 +1,203 @@
 import AppKit
 import SwiftUI
 
-/// 左侧文件夹树：NSOutlineView，节点懒加载，只列文件夹。
-///
-/// 当前目录变化时自动逐级展开并选中对应节点。
 @MainActor
-final class FolderTreeController: NSObject {
-    let outlineView = NSOutlineView()
-    let scrollView = NSScrollView()
+final class FolderNames: ObservableObject {
+    static let shared = FolderNames()
+    @Published private var cache: [String: String] = [:]
+    private var pending = Set<String>()
 
-    /// 根节点（每个挂载卷一个 + 个人目录）。
-    private var roots: [TreeNode] = []
-    /// 路径 → 节点，避免重复加载。
-    private var nodeIndex: [String: TreeNode] = [:]
-    private var onSelect: ((String) -> Void)?
+    func name(_ path: String) -> String {
+        if let cached = cache[path] { return cached }
+        if pending.insert(path).inserted {
+            Task {
+                let display = await Task.detached(priority: .utility) {
+                    FileManager.default.displayName(atPath: path)
+                }.value
+                pending.remove(path)
+                if cache.count >= 4096 { cache.removeAll() }
+                cache[path] = display
+            }
+        }
+        return path == "/" ? "启动磁盘" : (path as NSString).lastPathComponent
+    }
+}
 
-    private static let columnID = NSUserInterfaceItemIdentifier("name")
+struct FolderTreeView: NSViewRepresentable {
+    @ObservedObject var browser: BrowserState
+    @ObservedObject var volumes: MountedVolumes
+    @ObservedObject private var settings = AppSettings.shared
+
+    func makeCoordinator() -> FolderTreeController { FolderTreeController() }
+    func makeNSView(context: Context) -> NSScrollView { context.coordinator.scroll }
+    func updateNSView(_ view: NSScrollView, context: Context) {
+        let favorites = SidebarItem.defaults().filter { settings.sidebarFavorites.contains($0.id) }
+        let locations = volumes.items.filter { settings.sidebarShowVolumes || $0.path == "/" }
+        context.coordinator.update(browser, favorites: favorites, locations: locations, settings: settings)
+    }
+}
+
+private final class Branch: NSObject {
+    let title: String
+    let symbol: String
+    let path: String?
+    let folder: Bool
+    var children: [Branch]?
+    init(_ title: String, symbol: String = "folder", path: String? = nil, folder: Bool = false, children: [Branch]? = nil) {
+        self.title = title
+        self.symbol = symbol
+        self.path = path
+        self.folder = folder
+        self.children = children
+    }
+}
+
+@MainActor
+final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
+    let scroll = NSScrollView()
+    private let outline = NSOutlineView()
+    private var groups: [Branch] = []
+    private var shortcuts: [Branch] = []
+    private var roots: [Branch] = []
+    private weak var browser: BrowserState?
+    private var target = ""
+    private var follow = true
+    private var hidden = false
+    private var config: [SidebarItem] = []
+    private var showTree = false
+    private var syncing = false
+    private var generation = 0
 
     override init() {
         super.init()
-        setup()
+        let column = NSTableColumn(identifier: .init("sidebar"))
+        column.resizingMask = .autoresizingMask
+        outline.addTableColumn(column)
+        outline.outlineTableColumn = column
+        outline.headerView = nil
+        outline.style = .sourceList
+        outline.rowSizeStyle = .default
+        outline.allowsMultipleSelection = false
+        outline.dataSource = self
+        outline.delegate = self
+        outline.target = self
+        outline.action = #selector(clicked)
+        scroll.documentView = outline
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
     }
 
-    private func setup() {
-        let column = NSTableColumn(identifier: Self.columnID)
-        column.title = "文件夹"
-        column.width = 180
-        outlineView.addTableColumn(column)
-        outlineView.outlineTableColumn = column
-        outlineView.headerView = nil
-        outlineView.rowHeight = 22
-        outlineView.style = .sourceList
-        outlineView.indentationPerLevel = 14
-        outlineView.dataSource = self
-        outlineView.delegate = self
-        outlineView.autoresizesOutlineColumn = false
-
-        scrollView.documentView = outlineView
-        scrollView.hasVerticalScroller = true
-        scrollView.autohidesScrollers = true
-        scrollView.drawsBackground = false
-        scrollView.borderType = .noBorder
-
-        reloadRoots()
-    }
-
-    func configure(onSelect: @escaping (String) -> Void) {
-        self.onSelect = onSelect
-    }
-
-    private func reloadRoots() {
-        let home = NSHomeDirectory()
-        roots = [TreeNode(path: home, title: "个人目录"), TreeNode(path: "/", title: "启动磁盘")]
-        for node in roots { nodeIndex[node.path] = node }
-        outlineView.reloadData()
-    }
-
-    /// 当前目录变化：展开到该路径并选中。
-    func reveal(path: String) {
-        let standardized = (path as NSString).standardizingPath
-        // 逐级找到属于树的祖先。
-        var chain: [String] = []
-        var current = standardized
-        while current != "/" && !current.isEmpty {
-            chain.append(current)
-            let parent = (current as NSString).deletingLastPathComponent
-            if parent == current { break }
-            current = parent
-        }
-        chain.append("/")
-        chain.reverse()
-
-        var node: TreeNode?
-        for pathInChain in chain {
-            let target = nodeIndex[pathInChain] ?? makeNode(path: pathInChain)
-            guard let target else { continue }
-            if !target.childrenLoaded {
-                loadChildren(target)
+    func update(_ browser: BrowserState, favorites: [SidebarItem], locations: [SidebarItem], settings: AppSettings) {
+        let next = favorites + locations
+        let rebuild = groups.isEmpty || config != next || hidden != settings.showHidden || showTree != settings.sidebarShowTree
+        guard rebuild || self.browser !== browser || target != browser.currentPath || follow != settings.treeAutoReveal else { return }
+        self.browser = browser
+        target = browser.currentPath
+        follow = settings.treeAutoReveal
+        if rebuild {
+            syncing = true
+            generation += 1
+            let collapsed = Set(groups.filter { !outline.isItemExpanded($0) }.map(\.title))
+            config = next
+            hidden = settings.showHidden
+            showTree = settings.sidebarShowTree
+            groups = []
+            shortcuts = []
+            for (title, items) in [("个人收藏", favorites), ("位置", locations)] where !items.isEmpty {
+                let nodes = items.map { Branch($0.title, symbol: $0.systemImage, path: $0.path) }
+                shortcuts += nodes
+                groups.append(Branch(title, children: nodes))
             }
-            if !outlineView.isItemExpanded(target) {
-                outlineView.expandItem(target)
-            }
-            node = target
+            roots = showTree ? [Branch("个人目录", path: NSHomeDirectory(), folder: true), Branch("启动磁盘", path: "/", folder: true)] : []
+            if showTree { groups.append(Branch("文件夹", children: roots)) }
+            outline.reloadData()
+            for group in groups where !collapsed.contains(group.title) { outline.expandItem(group) }
+            syncing = false
         }
-        guard let node else { return }
-        let row = outlineView.row(forItem: node)
+        reveal()
+    }
+
+    private func reveal() {
+        syncing = true
+        defer { syncing = false }
+        var match = shortcuts.first { $0.path == target }
+        if match == nil, var current = roots.first(where: { $0.path == "/" || target.hasPrefix(($0.path ?? "") + "/") || $0.path == target }) {
+            while let path = current.path, path != target {
+                if !outline.isItemExpanded(current) {
+                    guard follow && outline.row(forItem: current) >= 0 else { break }
+                    outline.expandItem(current)
+                }
+                if current.children == nil { load(current); break }
+                guard let child = current.children?.first(where: { $0.path == target || target.hasPrefix(($0.path ?? "") + "/") }) else { break }
+                current = child
+            }
+            if current.path == target { match = current }
+        }
+        let row = match.map { outline.row(forItem: $0) } ?? -1
         if row >= 0 {
-            outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-            outlineView.scrollRowToVisible(row)
+            outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            outline.scrollRowToVisible(row)
+        } else { outline.deselectAll(nil) }
+    }
+
+    private func load(_ node: Branch) {
+        guard node.folder, node.children == nil, let path = node.path else { return }
+        node.children = []
+        Task { [weak self, hidden, generation] in
+            let items = await Task.detached(priority: .userInitiated) {
+                childFolders(path, hidden: hidden).map { ($0, FileManager.default.displayName(atPath: $0)) }
+            }.value
+            guard let self, generation == self.generation else { return }
+            node.children = items.map { Branch($0.1, path: $0.0, folder: true) }
+            syncing = true
+            outline.reloadItem(node, reloadChildren: true)
+            syncing = false
+            reveal()
         }
     }
 
-    private func makeNode(path: String) -> TreeNode? {
-        if let existing = nodeIndex[path] { return existing }
-        // 只建节点，不做 `fileExists`：那是磁盘访问，主线程不能碰。
-        // 路径不存在时展开后自然没有子项。
-        let node = TreeNode(path: path, title: (path as NSString).lastPathComponent)
-        nodeIndex[path] = node
-        return node
-    }
-
-    /// 展开节点：读子目录是磁盘访问，放到后台队列，读完回主线程填树。
-    private func loadChildren(_ node: TreeNode) {
-        guard !node.childrenLoaded else { return }
-        node.childrenLoaded = true
-        let path = node.path
-        let hidden = AppSettings.shared.showHidden
-        Task { [weak self] in
-            let paths = await Task.detached { childFolders(path, hidden: hidden) }.value
-            self?.applyChildren(paths, to: node)
-        }
-    }
-
-    private func applyChildren(_ paths: [String], to node: TreeNode) {
-        node.children = paths.compactMap { childPath in
-            if let existing = nodeIndex[childPath] {
-                existing.parent = node
-                return existing
-            }
-            let child = TreeNode(
-                path: childPath,
-                title: (childPath as NSString).lastPathComponent
-            )
-            child.parent = node
-            nodeIndex[childPath] = child
-            return child
-        }
-    }
-}
-
-/// 树节点。
-final class TreeNode: NSObject {
-    let path: String
-    let title: String
-    weak var parent: TreeNode?
-    var children: [TreeNode] = []
-    var childrenLoaded = false
-
-    init(path: String, title: String) {
-        self.path = path
-        self.title = title
-    }
-}
-
-extension FolderTreeController: NSOutlineViewDataSource {
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
-        guard let node = item as? TreeNode else { return roots.count }
-        return node.children.count
+        guard let node = item as? Branch else { return groups.count }
+        return node.children?.count ?? 0
     }
-
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
-        guard let node = item as? TreeNode else { return roots[index] }
-        return node.children[index]
+        ((item as? Branch)?.children ?? groups)[index]
     }
-
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
-        guard let node = item as? TreeNode else { return false }
-        // 未加载时乐观地认为可展开，交给 expandItem 触发加载。
-        return !node.childrenLoaded || !node.children.isEmpty
+        guard let node = item as? Branch else { return false }
+        return node.path == nil || (node.folder && node.children?.isEmpty != true)
     }
-}
-
-extension FolderTreeController: NSOutlineViewDelegate {
-    func outlineView(
-        _ outlineView: NSOutlineView,
-        viewFor tableColumn: NSTableColumn?,
-        item: Any
-    ) -> NSView? {
-        guard let node = item as? TreeNode else { return nil }
-        let identifier = NSUserInterfaceItemIdentifier("FolderCell")
-        let cell: NSTableCellView
-        if let reused = outlineView.makeView(withIdentifier: identifier, owner: self) as? NSTableCellView {
-            cell = reused
-        } else {
-            cell = NSTableCellView()
-            cell.identifier = identifier
-            let imageView = NSImageView()
-            imageView.translatesAutoresizingMaskIntoConstraints = false
-            imageView.image = NSWorkspace.shared.icon(for: .folder)
-            imageView.imageScaling = .scaleProportionallyDown
-            cell.addSubview(imageView)
-            cell.imageView = imageView
-
-            let textField = NSTextField(labelWithString: "")
-            textField.translatesAutoresizingMaskIntoConstraints = false
-            textField.font = .systemFont(ofSize: 12)
-            textField.lineBreakMode = .byTruncatingMiddle
-            cell.addSubview(textField)
-            cell.textField = textField
-
-            NSLayoutConstraint.activate([
-                imageView.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
-                imageView.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                imageView.widthAnchor.constraint(equalToConstant: 14),
-                imageView.heightAnchor.constraint(equalToConstant: 14),
-                textField.leadingAnchor.constraint(equalTo: imageView.trailingAnchor, constant: 5),
-                textField.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
-                textField.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-            ])
-        }
-        cell.textField?.stringValue = node.title
-        return cell
-    }
-
+    func outlineView(_ outlineView: NSOutlineView, isGroupItem item: Any) -> Bool { (item as? Branch)?.path == nil }
+    func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool { (item as? Branch)?.path != nil }
     func outlineViewItemWillExpand(_ notification: Notification) {
-        guard let node = notification.userInfo?["NSObject"] as? TreeNode else { return }
-        if !node.childrenLoaded {
-            loadChildren(node)
-        }
+        if let node = notification.userInfo?["NSObject"] as? Branch { load(node) }
     }
-
     func outlineViewSelectionDidChange(_ notification: Notification) {
-        let row = outlineView.selectedRow
-        guard row >= 0, let node = outlineView.item(atRow: row) as? TreeNode else { return }
-        onSelect?(node.path)
+        if !syncing { navigate(outline.selectedRow) }
     }
-}
-
-/// SwiftUI 包装。
-struct FolderTreeView: NSViewRepresentable {
-    @ObservedObject var browser: BrowserState
-
-    func makeCoordinator() -> FolderTreeController {
-        FolderTreeController()
+    @objc private func clicked() { navigate(outline.clickedRow) }
+    private func navigate(_ row: Int) {
+        guard row >= 0, let node = outline.item(atRow: row) as? Branch, let path = node.path,
+              path != browser?.currentPath else { return }
+        browser?.go(to: path)
     }
-
-    func makeNSView(context: Context) -> NSScrollView {
-        context.coordinator.configure { path in
-            browser.go(to: path)
+    func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
+        guard let node = item as? Branch else { return nil }
+        let field = NSTextField(labelWithString: node.title)
+        field.lineBreakMode = .byTruncatingMiddle
+        guard node.path != nil else {
+            field.font = .preferredFont(forTextStyle: .caption1)
+            field.textColor = .secondaryLabelColor
+            return field
         }
-        return context.coordinator.scrollView
-    }
-
-    func updateNSView(_ nsView: NSScrollView, context: Context) {
-        context.coordinator.configure { path in
-            browser.go(to: path)
-        }
-        if AppSettings.shared.treeAutoReveal { context.coordinator.reveal(path: browser.currentPath) }
+        let image = NSImageView(image: NSImage(systemSymbolName: node.symbol, accessibilityDescription: node.title) ?? NSImage())
+        image.contentTintColor = .controlAccentColor
+        image.setContentHuggingPriority(.required, for: .horizontal)
+        let row = NSStackView(views: [image, field])
+        row.spacing = 6
+        row.toolTip = node.path
+        return row
     }
 }
 

@@ -3,6 +3,7 @@ import SwiftUI
 
 /// 地址栏：平时是面包屑，点空白或按 ⌘L 变成可输入路径的文本框。
 struct AddressBarView: View {
+    @ObservedObject private var names = FolderNames.shared
     @ObservedObject var browser: BrowserState
     @Binding var isEditing: Bool
 
@@ -13,7 +14,7 @@ struct AddressBarView: View {
     @FocusState private var focused: Bool
 
     private var components: [(name: String, path: String)] {
-        Self.breadcrumbs(for: browser.currentPath)
+        Self.breadcrumbs(for: browser.currentPath).map { (names.name($0.path), $0.path) }
     }
 
     var body: some View {
@@ -212,30 +213,10 @@ struct AddressBarView: View {
         return (expanded as NSString).standardizingPath
     }
 
-    /// 启动磁盘的显示名（Finder 面包屑第一级）。
-    private static let cachedVolumeName: String = {
-        let volumes = FileManager.default.mountedVolumeURLs(
-            includingResourceValuesForKeys: [.volumeNameKey],
-            options: []
-        ) ?? []
-        for url in volumes where url.path == "/" {
-            if let name = try? url.resourceValues(forKeys: [.volumeNameKey]).volumeName,
-               !name.isEmpty {
-                return name
-            }
-        }
-        let display = FileManager.default.displayName(atPath: "/")
-        return display.isEmpty ? "/" : display
-    }()
-
-    private static func startupVolumeName() -> String {
-        cachedVolumeName
-    }
-
     /// 把路径拆成逐级面包屑。第一级是启动磁盘名（Finder 的做法）。
     static func breadcrumbs(for path: String) -> [(name: String, path: String)] {
         let standardized = (path as NSString).standardizingPath
-        let volumeName = Self.startupVolumeName()
+        let volumeName = "启动磁盘"
         var parts: [(String, String)] = [(volumeName, "/")]
         var accumulated = ""
         for component in standardized.split(separator: "/", omittingEmptySubsequences: true) {
