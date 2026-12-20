@@ -8,6 +8,8 @@ final class FolderNames: ObservableObject {
     private var pending = Set<String>()
 
     func name(_ path: String) -> String {
+        // 根目录固定叫「启动磁盘」：displayName(atPath: "/") 返回的是电脑名。
+        if path == "/" { return "启动磁盘" }
         if let cached = cache[path] { return cached }
         if pending.insert(path).inserted {
             Task {
@@ -19,8 +21,8 @@ final class FolderNames: ObservableObject {
                 cache[path] = display
             }
         }
-        // 只有根目录用固定名；其余先显示末段，后台取到系统显示名后再刷新。
-        return path == "/" ? "启动磁盘" : (path as NSString).lastPathComponent
+        // 先显示末段，后台取到系统显示名后再刷新。
+        return (path as NSString).lastPathComponent
     }
 }
 
