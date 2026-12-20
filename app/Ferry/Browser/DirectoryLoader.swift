@@ -42,6 +42,9 @@ final class DirectoryLoader: ObservableObject {
     private var changesLogged = 0
     private let signposter = OSSignposter(subsystem: "dev.ferry.app", category: "listing")
     private var openInterval: OSSignpostIntervalState?
+    /// 排序 / 过滤打点用（回调到达时打印耗时）。
+    private var sortStartedAt: Date?
+    private var setFilterStartedAt: Date?
 
     /// 换目录：取消旧的，打开新的。
     func open(path: String) {
@@ -104,16 +107,11 @@ final class DirectoryLoader: ObservableObject {
         return offset < rows.count ? rows[offset] : nil
     }
 
-    /// 排序：清空页缓存后重取。
+    /// 排序：Rust 放后台线程算，算完回调 `.viewChanged` 再刷新界面。
     func sort(column: FfiSortColumn, ascending: Bool) {
         guard let handle else { return }
-        let startedAt = Date()
+        sortStartedAt = Date()
         handle.sort(column: column, ascending: ascending)
-        NSLog("Ferry sort: %.1f ms (%d rows)",
-              Date().timeIntervalSince(startedAt) * 1000, Int(handle.len()))
-        pages.removeAll()
-        pageOrder.removeAll()
-        rowCount = Int(handle.len())
     }
 
     /// 显示/隐藏以点开头的文件（⌘⇧.）。Rust 侧重排视图，这里丢掉页缓存并刷新。
@@ -129,12 +127,11 @@ final class DirectoryLoader: ObservableObject {
         revision += 1
     }
 
+    /// 过滤：同样后台算，回调 `.viewChanged` 后生效。
     func setFilter(_ text: String) {
         guard let handle else { return }
+        setFilterStartedAt = Date()
         handle.setFilter(text: text)
-        pages.removeAll()
-        pageOrder.removeAll()
-        rowCount = Int(handle.len())
     }
 
     /// 一次查出多个路径当前所在的行号（不在视图里给 nil）。
@@ -211,6 +208,24 @@ final class DirectoryLoader: ObservableObject {
             rowCount = total
             pendingChanges = changes
             revision += 1
+        case .viewChanged(let total, let version):
+            // 排序 / 过滤在后台算完：整表重读。
+            modelVersion = version
+            rowCount = Int(total)
+            pages.removeAll()
+            pageOrder.removeAll()
+            pendingChanges = nil
+            revision += 1
+            if let started = sortStartedAt {
+                sortStartedAt = nil
+                NSLog("Ferry sort: %.1f ms (%d rows)",
+                      Date().timeIntervalSince(started) * 1000, Int(total))
+            }
+            if let started = setFilterStartedAt {
+                setFilterStartedAt = nil
+                NSLog("Ferry filter: %.1f ms (%d rows)",
+                      Date().timeIntervalSince(started) * 1000, Int(total))
+            }
         case .rescan(let total, let version):
             // 变化范围不明：整表重读（Rust 已经在后台把模型换掉了）。
             modelVersion = version
@@ -240,6 +255,7 @@ enum ObserverEvent: Sendable {
     case error(String)
     case rowsChanged(RowChangeSet, version: UInt64, total: UInt64)
     case rescan(total: UInt64, version: UInt64)
+    case viewChanged(total: UInt64, version: UInt64)
     case directoryGone
 }
 
@@ -282,6 +298,10 @@ final class ObserverBox: DirectoryObserver, @unchecked Sendable {
 
     func onRescan(total: UInt64, version: UInt64) {
         handler(.rescan(total: total, version: version))
+    }
+
+    func onViewChanged(total: UInt64, version: UInt64) {
+        handler(.viewChanged(total: total, version: version))
     }
 
     func onDirectoryGone() {

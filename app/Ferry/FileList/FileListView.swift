@@ -367,6 +367,10 @@ final class FileListController: NSObject {
                 appliedRowCount = loader?.rowCount ?? rowCount
                 return
             }
+            // 没有增量变化（排序 / 过滤完成、rescan、显示隐藏切换）：整表重读。
+            appliedRowCount = rowCount
+            reload()
+            return
         }
         // 首次加载、分批到达、换目录：行数变了就整表刷新。
         if rowCount != appliedRowCount {
@@ -1203,8 +1207,8 @@ struct FileListView: NSViewRepresentable {
             onSort: { column, ascending in
                 browser.sortColumn = column
                 browser.sortAscending = ascending
+                // 排序在 Rust 后台线程算；算完回调 .viewChanged 会走 refreshIfNeeded 整表重读。
                 loader.sort(column: column, ascending: ascending)
-                controller.reload()
             },
             onSelectionChanged: { rows in onSelectionChanged?(rows) },
             onCopy: { rows in
