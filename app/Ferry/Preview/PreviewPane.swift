@@ -9,20 +9,86 @@ struct PreviewPane: View {
     let rows: [FileRow]
     @ObservedObject private var settings = AppSettings.shared
     @State private var allowedPath: String?
+    @State private var info: FileInfo?
+    @State private var width: CGFloat = 300
+    @State private var dragStart: CGFloat?
 
     var body: some View {
-        VStack {
-            if rows.count == 1, let row = rows.first {
-                if settings.previewMaxMB > 0 && (row.size ?? 0) > UInt64(settings.previewMaxMB) * 1_000_000 && allowedPath != row.path {
-                    Image(nsImage: IconCache.shared.icon(forKind: row.kind, name: row.name, path: row.path))
-                        .resizable().scaledToFit().frame(width: 72, height: 72)
-                    Button("仍要预览") { allowedPath = row.path }
-                } else { QuickPreview(path: row.path) }
-                if settings.previewShowInfo { Text(row.displayName).font(.headline).lineLimit(2) }
-            } else { Text(rows.isEmpty ? "未选择项目" : "已选 \(rows.count) 项").foregroundStyle(.secondary) }
+        HStack(spacing: 0) {
+            Rectangle().fill(.separator).frame(width: 1)
+                .contentShape(Rectangle().inset(by: -3)).onHover { inside in
+                    if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                }
+                .gesture(DragGesture().onChanged { value in
+                    if dragStart == nil { dragStart = width }
+                    width = min(460, max(220, (dragStart ?? width) - value.translation.width))
+                }.onEnded { _ in dragStart = nil; UserDefaults.standard.set(width, forKey: "FerryPreviewWidth") })
+            VStack(spacing: 12) {
+                Spacer(minLength: 0)
+                if rows.count == 1, let row = rows.first {
+                    if settings.previewMaxMB > 0 && (row.size ?? 0) > UInt64(settings.previewMaxMB) * 1_000_000 && allowedPath != row.path {
+                        Image(nsImage: IconCache.shared.icon(forKind: row.kind, name: row.name, path: row.path))
+                            .resizable().scaledToFit().frame(width: 72, height: 72)
+                        Text("文件超过 \(settings.previewMaxMB) MB，没有自动预览").font(.caption).foregroundStyle(.secondary)
+                        Button("仍要预览") { allowedPath = row.path }
+                    } else {
+                        QuickPreview(path: row.path).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    if settings.previewShowInfo {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(row.displayName).font(.headline).lineLimit(2).truncationMode(.middle)
+                            LabeledContent("种类", value: FileListController.kindLabel(row))
+                            if let info {
+                                LabeledContent("大小", value: info.size.map(FileListController.formatSize) ?? "—")
+                                LabeledContent("创建时间", value: info.created.map { FileListController.formatDate(Int64($0.timeIntervalSince1970 * 1000)) } ?? "—")
+                                LabeledContent("修改时间", value: FileListController.formatDate(row.modifiedMs))
+                                if let pixels = info.pixels { LabeledContent("尺寸", value: pixels) }
+                            }
+                        }.font(.caption).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12)
+                    }
+                } else {
+                    ContentUnavailableView {
+                        Label(rows.isEmpty ? "未选择项目" : "已选 \(rows.count) 项", systemImage: rows.isEmpty ? "square.dashed" : "square.stack")
+                    } description: {
+                        if !rows.isEmpty, let total = totalSize { Text("共 \(FileListController.formatSize(total))") }
+                    }
+                }
+                Spacer(minLength: 0)
+            }.padding(.vertical, 12)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(width: width)
+        .onAppear { let saved = UserDefaults.standard.double(forKey: "FerryPreviewWidth"); if saved >= 220 { width = saved } }
+        .task(id: rows.count == 1 ? rows.first?.path : nil) {
+            guard let path = rows.count == 1 ? rows.first?.path : nil else { info = nil; return }
+            let loaded = await Task.detached(priority: .utility) { FileInfo(path: path) }.value
+            if !Task.isCancelled { info = loaded }
+        }
         .onChange(of: rows.first?.path) { _, _ in allowedPath = nil }
+    }
+
+    private var totalSize: UInt64? {
+        let sizes = rows.compactMap(\.size)
+        return sizes.count == rows.count ? sizes.reduce(0, +) : nil
+    }
+}
+
+struct FileInfo: Sendable {
+    let size: UInt64?
+    let created: Date?
+    let pixels: String?
+    init(path: String) {
+        let url = URL(fileURLWithPath: path, isDirectory: false)
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey, .creationDateKey, .contentTypeKey])
+        size = values?.fileSize.map(UInt64.init)
+        created = values?.creationDate
+        pixels = values?.contentType?.conforms(to: .image) == true ? Self.pixelSize(url) : nil
+    }
+    private static func pixelSize(_ url: URL) -> String? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int else { return nil }
+        return "\(width) × \(height)"
     }
 }
 

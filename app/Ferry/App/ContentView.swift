@@ -366,7 +366,6 @@ struct TabContentView: View {
                 if settings.showPreview {
                     Divider()
                     PreviewPane(rows: selection)
-                        .frame(minWidth: 220, idealWidth: 300, maxWidth: 460)
                 }
             }
         }
