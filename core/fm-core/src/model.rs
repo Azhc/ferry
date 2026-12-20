@@ -408,6 +408,7 @@ impl DirectoryModel {
         let keys = &self.keys;
         let entries = &self.entries;
 
+        let descending = !ascending;
         let compare = |&a: &usize, &b: &usize| {
             if self.folders_first {
                 let priority = entries[b].kind.is_folder_for_sort().cmp(&entries[a].kind.is_folder_for_sort());
@@ -421,7 +422,7 @@ impl DirectoryModel {
             }
             .then_with(|| keys[a].cmp(&keys[b]))
             .then_with(|| entries[a].name.cmp(&entries[b].name));
-            if ascending { order } else { order.reverse() }
+            if descending { order.reverse() } else { order }
         };
         if parallel {
             view.par_sort_unstable_by(compare);
