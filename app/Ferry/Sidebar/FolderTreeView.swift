@@ -50,25 +50,9 @@ final class FolderTreeController: NSObject {
     }
 
     private func reloadRoots() {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        var nodes: [TreeNode] = []
-        // 个人目录放最前，后面跟挂载的卷。
-        nodes.append(TreeNode(path: home, title: (home as NSString).lastPathComponent))
-        for url in FileManager.default.mountedVolumeURLs(
-            includingResourceValuesForKeys: [.volumeNameKey],
-            options: [.skipHiddenVolumes]
-        ) ?? [] {
-            let name = (try? url.resourceValues(forKeys: [.volumeNameKey]).volumeName)
-                ?? url.lastPathComponent
-            if url.path == "/" {
-                nodes.append(TreeNode(path: "/", title: name))
-            }
-        }
-        roots = nodes
-        nodeIndex.removeAll()
-        for node in nodes {
-            nodeIndex[node.path] = node
-        }
+        let home = NSHomeDirectory()
+        roots = [TreeNode(path: home, title: "个人目录"), TreeNode(path: "/", title: "启动磁盘")]
+        for node in roots { nodeIndex[node.path] = node }
         outlineView.reloadData()
     }
 
@@ -121,11 +105,10 @@ final class FolderTreeController: NSObject {
         guard !node.childrenLoaded else { return }
         node.childrenLoaded = true
         let path = node.path
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let paths = listSubdirectories(path: path, limit: 500)
-            DispatchQueue.main.async {
-                self?.applyChildren(paths, to: node)
-            }
+        let hidden = AppSettings.shared.showHidden
+        Task { [weak self] in
+            let paths = await Task.detached { childFolders(path, hidden: hidden) }.value
+            self?.applyChildren(paths, to: node)
         }
     }
 
@@ -253,6 +236,50 @@ struct FolderTreeView: NSViewRepresentable {
         context.coordinator.configure { path in
             browser.go(to: path)
         }
-        context.coordinator.reveal(path: browser.currentPath)
+        if AppSettings.shared.treeAutoReveal { context.coordinator.reveal(path: browser.currentPath) }
+    }
+}
+
+// 隐藏目录沿用 Rust 的补全接口，避免增加跨语言接口。
+private func childFolders(_ path: String, hidden: Bool) -> [String] {
+    var paths = listSubdirectories(path: path, limit: 500)
+    if hidden {
+        let matches = completePath(input: path == "/" ? "/." : path + "/.", cwd: path, limit: 500)
+        paths += matches.filter { $0.hasSuffix("/") }.map { String($0.dropLast()) }
+        paths.sort { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+    return paths
+}
+
+@MainActor
+final class MountedVolumes: ObservableObject {
+    @Published private(set) var items: [SidebarItem] = []
+    private var loading: Task<Void, Never>?
+
+    init() {
+        let center = NSWorkspace.shared.notificationCenter
+        for event in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didRenameVolumeNotification] {
+            center.addObserver(self, selector: #selector(refresh), name: event, object: nil)
+        }
+        refresh()
+    }
+
+    @objc private func refresh() {
+        loading?.cancel()
+        loading = Task { [weak self] in
+            let result = await Task.detached(priority: .utility) { () -> [SidebarItem] in
+                let keys: Set<URLResourceKey> = [.volumeNameKey, .volumeIsInternalKey, .volumeIsLocalKey, .volumeIsRemovableKey]
+                let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: Array(keys), options: .skipHiddenVolumes) ?? []
+                return urls.compactMap { url in
+                    let values = try? url.resourceValues(forKeys: keys)
+                    let network = values?.volumeIsLocal == false
+                    guard url.path == "/" || network || values?.volumeIsInternal == false || values?.volumeIsRemovable == true else { return nil }
+                    let icon = url.path == "/" ? "internaldrive" : (network ? "network" : "externaldrive")
+                    return SidebarItem(id: url.path, title: values?.volumeName ?? url.lastPathComponent,
+                                       systemImage: icon, path: url.path)
+                }
+            }.value
+            if !Task.isCancelled { self?.items = result }
+        }
     }
 }

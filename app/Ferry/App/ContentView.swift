@@ -26,6 +26,7 @@ struct SidebarItem: Identifiable, Hashable {
 struct ContentView: View {
     @ObservedObject private var preferences = AppSettings.shared
     @StateObject private var tabStore: TabStore
+    @StateObject private var volumes = MountedVolumes()
     @State private var favoriteSelection: String?
     @State private var isEditingPath = false
     @State private var showSearch = false
@@ -42,7 +43,9 @@ struct ContentView: View {
         }
     }
 
-    private var sidebarItems: [SidebarItem] { Array(SidebarItem.defaults().prefix(5)) }
+    private var sidebarItems: [SidebarItem] {
+        SidebarItem.defaults().filter { preferences.sidebarFavorites.contains($0.id) }
+    }
 
     var body: some View {
         NavigationSplitView {
@@ -118,7 +121,7 @@ struct ContentView: View {
                 Label(item.title, systemImage: item.systemImage)
                     .tag(item.id)
             }
-            .frame(height: 170)
+            .frame(height: CGFloat(sidebarItems.count * 30 + 16))
             .listStyle(.sidebar)
             .onChange(of: favoriteSelection) { _, newValue in
                 guard let newValue,
@@ -127,6 +130,12 @@ struct ContentView: View {
                 tabStore.selectedTab?.browser.go(to: item.path)
             }
 
+            ForEach(volumes.items.filter { preferences.sidebarShowVolumes || $0.path == "/" }) { volume in
+                Button { tabStore.selectedTab?.browser.go(to: volume.path) } label: {
+                    Label(volume.title, systemImage: volume.systemImage)
+                }.buttonStyle(.plain).padding(.vertical, 5)
+            }
+            if preferences.sidebarShowTree {
             Divider()
             HStack {
                 Text("文件夹")
@@ -139,8 +148,9 @@ struct ContentView: View {
             .padding(.bottom, 2)
 
             if let tab = tabStore.selectedTab {
-                FolderTreeView(browser: tab.browser)
+                FolderTreeView(browser: tab.browser).id(preferences.showHidden)
             }
+            } else { Spacer() }
         }
     }
 
