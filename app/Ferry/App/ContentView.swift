@@ -16,6 +16,9 @@ struct SidebarItem: Identifiable, Hashable {
             SidebarItem(id: "documents", title: "文稿", systemImage: "doc", path: home + "/Documents"),
             SidebarItem(id: "downloads", title: "下载", systemImage: "arrow.down.circle", path: home + "/Downloads"),
             SidebarItem(id: "applications", title: "应用程序", systemImage: "square.grid.2x2", path: "/Applications"),
+            SidebarItem(id: "pictures", title: "图片", systemImage: "photo", path: home + "/Pictures"),
+            SidebarItem(id: "movies", title: "影片", systemImage: "film", path: home + "/Movies"),
+            SidebarItem(id: "music", title: "音乐", systemImage: "music.note", path: home + "/Music"),
         ]
     }
 }
@@ -38,7 +41,7 @@ struct ContentView: View {
         }
     }
 
-    private var sidebarItems: [SidebarItem] { SidebarItem.defaults() }
+    private var sidebarItems: [SidebarItem] { Array(SidebarItem.defaults().prefix(5)) }
 
     var body: some View {
         NavigationSplitView {

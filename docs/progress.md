@@ -77,3 +77,9 @@ xcrun swiftc -swift-version 5 app/Ferry/Services/Clipboard.swift \
 "$qa/ferry-tests"
 xcodebuild -project app/Ferry.xcodeproj -scheme Ferry build
 ```
+
+### U1 验收
+
+- 构建产物原为 `en`，没有 `.lproj`。改成 `zh-Hans` 后开发区域与运行时语言一致，`473 bytes` 变成 `473 字节`，日期变为中文年月日，无需单独指定格式器区域。系统菜单去重后为 Ferry、文件、编辑、显示、前往、窗口、帮助。
+- `AppSettings` 登记了 26 个键，保留原来的三个布尔键。独立偏好域测试验证旧值、重建对象读取及重置时保留标签和列宽。五页表单宽 540 点。可选的系统通知、快捷键页暂不加入，避免额外权限弹窗。
+- Xcode 构建通过。`testdata/screenshots/ui-A1-语言-*`、`ui-U1-菜单-*`、`ui-U1-设置-{0…4}-*`。虚拟屏测试副本保持后台，菜单图是应用实际 NSMenu 命令的检查视图。未用全局按键或在主屏展开系统菜单。

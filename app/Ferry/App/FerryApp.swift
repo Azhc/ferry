@@ -95,6 +95,7 @@ struct FerryApp: App {
                     .keyboardShortcut(.tab, modifiers: [.control, .shift])
             }
         }
+        Settings { SettingsView() }
     }
 }
 
