@@ -122,12 +122,15 @@ struct ContentView: View {
 
     private var tabBar: some View {
         HStack(spacing: 4) {
+            // 多标签平分宽度；只有一个标签时让它按内容宽度，不要拉成一条空槽。
             HStack(spacing: 2) {
                 ForEach(tabStore.tabs) { tab in
-                    tabButton(tab).frame(maxWidth: 240)
+                    tabButton(tab)
+                        .frame(maxWidth: tabStore.tabs.count > 1 ? 240 : nil)
                 }
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: tabStore.tabs.count > 1 ? .infinity : nil, alignment: .leading)
+            Spacer(minLength: 0)
             Button { tabStore.newTab() } label: { Image(systemName: "plus") }
                 .buttonStyle(.borderless).help("新建标签（⌘T）")
                 .accessibilityLabel("新建标签")
