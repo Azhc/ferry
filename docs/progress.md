@@ -131,3 +131,10 @@ xcodebuild -project app/Ferry.xcodeproj -scheme Ferry build
 - `cargo test --workspace`、`cargo clippy --all-targets -- -D warnings`、`xcodebuild` 均通过。
 - 未做 App 图标：本轮没有图标素材，保留系统默认。
 - 已知限制：类型列名称来自 UTType，排序仍按 Rust 的文件种类；自动冲突选择只统计本任务的保留与跳过次数；虚拟屏验收未展开真实系统菜单栏，只检查应用实际命令表。
+
+## fix-round-5 · 2026-12-21
+
+- 改名：列表名字单元格平时不可编辑（`isEditable = row == editingRow`），只在 F2/回车 `beginRename()` 时打开；隐藏扩展名时改名若新名丢了扩展名会自动补回（`FileListController.renamed`，测试在 `app/Tests/SettingsTests.swift`）。实机校验：单击已选中行不进入编辑；F2 进入是完整文件名；空回车不变；改成「新笔记」得到 `新笔记.md`。
+- App 图标：`app/Ferry/Resources/ferry-icon-1024.png` + `Assets.xcassets/AppIcon.appiconset`（10 个尺寸），pbxproj 注册 Resources 构建阶段并设 `ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon`。构建产物有 `AppIcon.icns` 与 `Assets.car`，`CFBundleIconName = AppIcon`。
+- `set_folders_first` 改走 `request_view`（带请求序号、后台线程算视图），新增测试 `folders_first_switch_wins_over_inflight_sort`。`IconGridView.perform` 删除后不再整目录重开。侧栏「位置」的卷改用 `NSWorkspace.shared.icon(forFile:)` 系统图标（后台取），根卷固定显示「启动磁盘」。
+- 待办：公开截图需在 testdata/demo 下重拍，确认不露电脑名/用户名/无关卷（本地屏幕锁定中，解锁后补）。
