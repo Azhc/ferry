@@ -22,6 +22,7 @@ pub enum OpTask {
     Move { sources: Vec<PathBuf>, destination: PathBuf },
     /// 重命名（同目录内改名）。
     Rename { from: PathBuf, to_name: String },
+    BatchRename { directory: PathBuf, pairs: Vec<(String, String)> },
     /// 新建文件夹。
     NewFolder { parent: PathBuf, name: String },
     /// 永久删除。
@@ -49,6 +50,7 @@ impl OpTask {
             OpTask::Rename { from, to_name } => {
                 format!("重命名 {} → {}", display_name(from), to_name)
             }
+            OpTask::BatchRename { pairs, .. } => format!("批量重命名 {} 个项目", pairs.len()),
             OpTask::NewFolder { name, .. } => format!("新建文件夹 {name}"),
             OpTask::Delete { targets } => {
                 if targets.len() == 1 {
@@ -227,6 +229,10 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
 /// 默认 [`PROGRESS_INTERVAL`]；测试可以用环境变量
 /// `FERRY_PROGRESS_INTERVAL_MS=0` 关掉限频，从而稳定地观察中间进度。
 fn progress_interval() -> Duration {
+    #[cfg(test)]
+    if TEST_COPY_PROGRESS.get() {
+        return Duration::ZERO;
+    }
     match std::env::var("FERRY_PROGRESS_INTERVAL_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
@@ -265,6 +271,7 @@ pub fn run_task(task: &OpTask, observer: &dyn OpObserver, handle: &TaskHandle) -
             sources,
             destination,
         } => run_transfer(sources, destination, true, &mut state),
+        OpTask::BatchRename { directory, pairs } => run_batch_rename(directory, pairs, &mut state),
         OpTask::Rename { from, to_name } => run_rename(from, to_name, &mut state),
         OpTask::NewFolder { parent, name } => run_new_folder(parent, name, &mut state),
         OpTask::Delete { targets } => run_delete(targets, &mut state),
@@ -348,13 +355,30 @@ fn run_transfer(
     move_it: bool,
     state: &mut RunState<'_>,
 ) -> OpOutcome {
+    let mut warnings = Vec::new();
+    let result = transfer_items(sources, destination, move_it, state, &mut warnings);
+    if warnings.is_empty() {
+        return result;
+    }
+    match result {
+        OpOutcome::Failed(message) => OpOutcome::Failed(format!("{message}；{}", warnings.join("；"))),
+        OpOutcome::Done { copied, skipped } => OpOutcome::PartiallyDone { copied, skipped, warnings },
+        other => other,
+    }
+}
+
+fn transfer_items(
+    sources: &[PathBuf],
+    destination: &Path,
+    move_it: bool,
+    state: &mut RunState<'_>,
+    warnings: &mut Vec<String>,
+) -> OpOutcome {
     // 目标已存在且是目录 → 复制到它里面；否则目标当作新的完整路径。
     let dest_is_dir = destination.is_dir();
     if !dest_is_dir && sources.len() > 1 {
         return OpOutcome::Failed("多个项目必须复制到已存在的文件夹".to_string());
     }
-
-    let mut warnings: Vec<String> = Vec::new();
 
     for source in sources {
         if !state.tick() {
@@ -508,18 +532,52 @@ fn run_transfer(
     }
 
     state.report(true);
-    if warnings.is_empty() {
-        OpOutcome::Done {
-            copied: state.copied,
-            skipped: state.skipped,
+    OpOutcome::Done { copied: state.copied, skipped: state.skipped }
+}
+
+fn run_batch_rename(directory: &Path, pairs: &[(String, String)], state: &mut RunState<'_>) -> OpOutcome {
+    let valid = |name: &str| {
+        !name.trim().is_empty() && !matches!(name, "." | "..") && !name.contains(['/', ':', '\0'])
+    };
+    let mut plan = Vec::with_capacity(pairs.len());
+    for (old, new) in pairs {
+        if !valid(old) || !valid(new) {
+            return OpOutcome::Failed(format!("重命名「{old}」失败，名称无效"));
         }
-    } else {
-        OpOutcome::PartiallyDone {
-            copied: state.copied,
-            skipped: state.skipped,
-            warnings,
-        }
+        let temp = directory.join(format!(".ferry-batch-{}", temp_id()));
+        plan.push((directory.join(old), temp, directory.join(new)));
     }
+
+    // 先腾出所有原名。失败时逆序撤回两阶段的改动，互换名字的文件也能归位。
+    let staging = plan.iter().map(|(old, temp, _)| (old, old, temp));
+    let landing = plan.iter().map(|(old, temp, new)| (old, temp, new));
+    let mut undo = Vec::new();
+    for (old, from, to) in staging.chain(landing) {
+        let failure = if !state.tick() {
+            None
+        } else if let Err(error) = rename_exclusive(from, to) {
+            Some(format!("「{}」重命名失败（{error}）", display_name(old)))
+        } else {
+            undo.push((to, from));
+            continue;
+        };
+        let mut errors = Vec::new();
+        for (current, previous) in undo.into_iter().rev() {
+            if let Err(error) = rename_exclusive(current, previous) {
+                errors.push(format!("无法恢复「{}」，文件保留在 {}（{error}）",
+                    display_name(previous), current.display()));
+            }
+        }
+        if !errors.is_empty() {
+            let reason = failure.unwrap_or_else(|| "批量重命名已取消".into());
+            return OpOutcome::Failed(format!("{reason}；{}", errors.join("；")));
+        }
+        return match failure {
+            Some(reason) => OpOutcome::Failed(format!("{reason}，本批文件已恢复原名")),
+            None => OpOutcome::Cancelled,
+        };
+    }
+    OpOutcome::Done { copied: pairs.len() as u64, skipped: 0 }
 }
 
 fn run_rename(from: &Path, to_name: &str, state: &mut RunState<'_>) -> OpOutcome {
@@ -745,6 +803,10 @@ extern "C" {
 /// 但这样就无法在界面上观察复制进度与取消，所以留一个环境变量
 /// `FERRY_NO_CLONE=1` 强制走 copyfile 逐字节复制，仅用于手工验收与调试。
 fn clone_allowed() -> bool {
+    #[cfg(test)]
+    if TEST_COPY_PROGRESS.get() {
+        return false;
+    }
     std::env::var_os("FERRY_NO_CLONE").is_none()
 }
 
@@ -913,6 +975,11 @@ fn copy_file_with_metadata(
 ///
 /// 放在目标同目录里，落正式名时才是同卷 rename（原子），不会出现跨卷复制。
 fn temp_sibling(path: &Path) -> PathBuf {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    parent.join(format!(".ferry-tmp-{}-{}", temp_id(), display_name(path)))
+}
+
+fn temp_id() -> String {
     use std::sync::atomic::AtomicU64;
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -920,15 +987,7 @@ fn temp_sibling(path: &Path) -> PathBuf {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
         .unwrap_or(0);
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let name = display_name(path);
-    parent.join(format!(
-        ".ferry-tmp-{}-{}-{:08x}-{}",
-        std::process::id(),
-        n,
-        nanos,
-        name
-    ))
+    format!("{}-{n}-{nanos:08x}", std::process::id())
 }
 
 /// 删除一个路径（文件或目录），忽略错误。
@@ -1081,14 +1140,26 @@ fn copy_dir_metadata(source: &Path, target: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// 测试开关：强制把移动当作跨卷（模拟 EXDEV）。
-fn force_cross_volume() -> bool {
-    std::env::var_os("FERRY_FORCE_CROSS_VOLUME").is_some()
+// 测试只在当前线程注入故障，避免并行用例相互影响。
+#[cfg(test)]
+thread_local! {
+    static TEST_COPY_PROGRESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static CROSS_VOLUME: std::cell::Cell<bool> = std::cell::Cell::new(std::env::var_os("FERRY_FORCE_CROSS_VOLUME").is_some());
+    static FAIL_LANDING: std::cell::Cell<bool> = std::cell::Cell::new(std::env::var_os("FERRY_FAIL_LANDING").is_some());
 }
 
-/// 测试开关：模拟落正式名失败。
+fn force_cross_volume() -> bool {
+    #[cfg(test)]
+    { CROSS_VOLUME.get() }
+    #[cfg(not(test))]
+    { false }
+}
+
 fn fail_landing() -> bool {
-    std::env::var_os("FERRY_FAIL_LANDING").is_some()
+    #[cfg(test)]
+    { FAIL_LANDING.get() }
+    #[cfg(not(test))]
+    { false }
 }
 
 /// 删除见底的源（跨卷移动的最后一步）。
@@ -1207,7 +1278,7 @@ pub fn estimate_total_bytes(task: &OpTask) -> u64 {
             sources.iter().map(|p| estimate_size(p)).sum()
         }
         OpTask::Delete { targets } => targets.iter().map(|p| estimate_size(p)).sum(),
-        OpTask::Rename { .. } | OpTask::NewFolder { .. } => 0,
+        OpTask::Rename { .. } | OpTask::BatchRename { .. } | OpTask::NewFolder { .. } => 0,
     }
 }
 
@@ -2092,8 +2163,7 @@ mod tests {
     fn large_file_reports_progress_and_cancels() {
         // 关掉进度限频，才能稳定观察到中间进度。
         // 同时禁用 clonefile：同卷 clone 是瞬时的，不会有中间进度可观察。
-        std::env::set_var("FERRY_PROGRESS_INTERVAL_MS", "0");
-        std::env::set_var("FERRY_NO_CLONE", "1");
+        TEST_COPY_PROGRESS.set(true);
         let dir = tmp();
         let src = dir.path().join("big.bin");
         // 8 MB，足够触发多次 COPYFILE_PROGRESS 回调。
@@ -2148,8 +2218,7 @@ mod tests {
             fractions.iter().any(|&f| f > 0.0 && f < 1.0),
             "应有中间进度，实际 {fractions:?}"
         );
-        std::env::remove_var("FERRY_PROGRESS_INTERVAL_MS");
-        std::env::remove_var("FERRY_NO_CLONE");
+        TEST_COPY_PROGRESS.set(false);
     }
 
     #[test]
@@ -2291,6 +2360,76 @@ mod tests {
     }
 
     #[test]
+    fn failed_batch_restores_names_without_overwriting_an_existing_file() {
+        let dir = tmp();
+        let root = dir.path();
+        for name in ["first", "second", "taken"] {
+            fs::write(root.join(name), name).unwrap();
+        }
+        let rec = Recorder::new(ConflictChoice::Replace);
+        let result = TaskRunner::new().run(
+            &OpTask::BatchRename {
+                directory: root.into(),
+                pairs: vec![("first".into(), "second".into()), ("second".into(), "taken".into())],
+            },
+            &rec,
+        );
+        for name in ["first", "second", "taken"] {
+            assert_eq!(fs::read_to_string(root.join(name)).as_deref().ok(), Some(name));
+        }
+        assert_eq!(fs::read_dir(root).unwrap().count(), 3);
+        assert!(matches!(result, OpOutcome::Failed(msg) if msg.contains("second") && msg.contains("已恢复")));
+    }
+
+    #[test]
+    fn batch_rename_swaps_names_and_reverts_incomplete_staging() {
+        let dir = tmp();
+        let root = dir.path();
+        fs::write(root.join("a"), b"first").unwrap();
+        fs::write(root.join("b"), b"second").unwrap();
+        let run = |second: &str| TaskRunner::new().run(
+            &OpTask::BatchRename {
+                directory: root.into(),
+                pairs: vec![("a".into(), "b".into()), (second.into(), "a".into())],
+            },
+            &Recorder::new(ConflictChoice::Cancel),
+        );
+        assert!(matches!(run("missing"), OpOutcome::Failed(_)));
+        assert_eq!(fs::read(root.join("a")).unwrap(), b"first");
+        assert!(matches!(run("b"), OpOutcome::Done { copied: 2, .. }));
+        assert_eq!(fs::read(root.join("a")).unwrap(), b"second");
+        assert_eq!(fs::read(root.join("b")).unwrap(), b"first");
+        assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn failed_move_includes_prior_cleanup_warning() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp();
+        let parent = dir.path().join("readonly");
+        let dst = dir.path().join("dst");
+        fs::create_dir(&parent).unwrap();
+        fs::create_dir(&dst).unwrap();
+        let first = parent.join("first");
+        fs::write(&first, b"keep").unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
+        CROSS_VOLUME.set(true);
+        let result = TaskRunner::new().run(
+            &OpTask::Move {
+                sources: vec![first.clone(), dir.path().join("missing")],
+                destination: dst.clone(),
+            },
+            &Recorder::new(ConflictChoice::Replace),
+        );
+        CROSS_VOLUME.set(false);
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(fs::read(dst.join("first")).unwrap(), b"keep");
+        assert_eq!(fs::read(first).unwrap(), b"keep");
+        let OpOutcome::Failed(message) = result else { panic!("{result:?}") };
+        assert!(message.contains("没能删除") && message.contains("失败"), "{message}");
+    }
+
+    #[test]
     fn move_cross_volume_delete_source_failure_keeps_target() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tmp();
@@ -2307,7 +2446,7 @@ mod tests {
         fs::create_dir(&dst).unwrap();
         fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o555)).unwrap();
 
-        std::env::set_var("FERRY_FORCE_CROSS_VOLUME", "1");
+        CROSS_VOLUME.set(true);
         let rec = Recorder::new(ConflictChoice::Replace);
         let outcome = TaskRunner::new().run(
             &OpTask::Move {
@@ -2316,7 +2455,7 @@ mod tests {
             },
             &rec,
         );
-        std::env::remove_var("FERRY_FORCE_CROSS_VOLUME");
+        CROSS_VOLUME.set(false);
         fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o755)).unwrap();
 
         assert_all_present(&[&photos, &dst.join("photos")], &expected);
@@ -2433,7 +2572,7 @@ mod tests {
                 fn on_finished(&self, _o: OpOutcome) {}
             }
 
-            std::env::set_var("FERRY_FORCE_CROSS_VOLUME", "1");
+            CROSS_VOLUME.set(true);
             let runner = TaskRunner::new();
             let obs = CancelOnFirst {
                 handle: Mutex::new(Some(runner.handle())),
@@ -2446,7 +2585,7 @@ mod tests {
                 },
                 &obs,
             );
-            std::env::remove_var("FERRY_FORCE_CROSS_VOLUME");
+            CROSS_VOLUME.set(false);
             assert_eq!(outcome, OpOutcome::Cancelled);
             assert_all_present(&[&src, &dst], &expected);
         }
@@ -2459,7 +2598,7 @@ mod tests {
             let dst = dir.path().join("dst");
             fs::create_dir(&dst).unwrap();
 
-            std::env::set_var("FERRY_FAIL_LANDING", "1");
+            FAIL_LANDING.set(true);
             let rec = Recorder::new(ConflictChoice::Replace);
             let outcome = TaskRunner::new().run(
                 &OpTask::Move {
@@ -2468,7 +2607,7 @@ mod tests {
                 },
                 &rec,
             );
-            std::env::remove_var("FERRY_FAIL_LANDING");
+            FAIL_LANDING.set(false);
             assert!(
                 matches!(outcome, OpOutcome::Failed(_)),
                 "落名失败应返回 Failed，实际 {outcome:?}"
@@ -2488,7 +2627,7 @@ mod tests {
             fs::create_dir(&dst).unwrap();
             fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o555)).unwrap();
 
-            std::env::set_var("FERRY_FORCE_CROSS_VOLUME", "1");
+            CROSS_VOLUME.set(true);
             let rec = Recorder::new(ConflictChoice::Replace);
             let _ = TaskRunner::new().run(
                 &OpTask::Move {
@@ -2497,7 +2636,7 @@ mod tests {
                 },
                 &rec,
             );
-            std::env::remove_var("FERRY_FORCE_CROSS_VOLUME");
+            CROSS_VOLUME.set(false);
             fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o755)).unwrap();
             assert_all_present(&[&src, &dst.join("folder")], &["deletion-content".to_string()]);
         }

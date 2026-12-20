@@ -94,6 +94,11 @@ final class OperationCenter: ObservableObject {
         submit(.rename(from: path, toName: newName), title: "重命名")
     }
 
+    func batchRename(in directory: String, pairs: [(String, String)]) {
+        let changes = pairs.map { FfiRenamePair(oldName: $0.0, newName: $0.1) }
+        submit(.batchRename(directory: directory, pairs: changes), title: "批量重命名")
+    }
+
     func newFolder(in parent: String, name: String) {
         submit(.newFolder(parent: parent, name: name), title: "新建文件夹")
     }

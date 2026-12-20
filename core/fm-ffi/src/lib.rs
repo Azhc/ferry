@@ -125,6 +125,14 @@ pub trait DirectoryObserver: Send + Sync {
     fn on_directory_gone(&self);
 }
 
+#[derive(Clone)]
+struct ViewRequest {
+    sequence: u64,
+    column: SortColumn,
+    ascending: bool,
+    filter: String,
+}
+
 /// 一个打开的目录。内部用读写锁保护模型。
 #[derive(uniffi::Object)]
 pub struct DirectoryHandle {
@@ -142,11 +150,19 @@ pub struct DirectoryHandle {
     version: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// 排序 / 过滤完成时回调界面（由 `open_directory` 注入）。
     observer: std::sync::Mutex<Option<Arc<dyn DirectoryObserver>>>,
+    requested: Arc<Mutex<ViewRequest>>,
 }
 
 impl DirectoryHandle {
     fn new(path: String, model: DirectoryModel) -> Self {
+        let requested = ViewRequest {
+            sequence: 0,
+            column: model.sort_column(),
+            ascending: model.ascending(),
+            filter: model.filter().to_owned(),
+        };
         DirectoryHandle {
+            requested: Arc::new(Mutex::new(requested)),
             inner: std::sync::Arc::new(RwLock::new(model)),
             path,
             cancelled: AtomicBool::new(false),
@@ -156,6 +172,40 @@ impl DirectoryHandle {
             version: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             observer: std::sync::Mutex::new(None),
         }
+    }
+
+    // 基于最近一次请求合并条件，避免刚点完排序又输入过滤词时丢掉排序。
+    fn request_view(&self, update: impl FnOnce(&mut ViewRequest)) {
+        let request = {
+            let Ok(mut latest) = self.requested.lock() else { return };
+            latest.sequence += 1;
+            update(&mut latest);
+            latest.clone()
+        };
+        let latest = Arc::clone(&self.requested);
+        let inner = Arc::clone(&self.inner);
+        let version = Arc::clone(&self.version);
+        let observer = self.observer.lock().ok().and_then(|slot| slot.clone());
+        std::thread::spawn(move || {
+            let ViewRequest { sequence, column, ascending, filter } = request;
+            let (view, generation) = {
+                let Ok(model) = inner.read() else { return };
+                model.compute_view(column, ascending, &filter)
+            };
+            let (total, version) = {
+                let Ok(mut model) = inner.write() else { return };
+                let Ok(latest) = latest.lock() else { return };
+                if latest.sequence != sequence {
+                    return;
+                }
+                model.set_filter_text(&filter);
+                model.install_view(view, column, ascending, generation);
+                (model.len() as u64, version.fetch_add(1, Ordering::SeqCst) + 1)
+            };
+            if let Some(observer) = observer {
+                observer.on_view_changed(total, version);
+            }
+        });
     }
 
     /// 版本号 +1 并返回新值。
@@ -226,27 +276,10 @@ impl DirectoryHandle {
     ///
     /// 10 万行排序要十几毫秒：不给主线程、也不长期持写锁。
     pub fn sort(&self, column: FfiSortColumn, ascending: bool) {
-        let column: fm_core::SortColumn = column.into();
-        let inner = std::sync::Arc::clone(&self.inner);
-        let version = std::sync::Arc::clone(&self.version);
-        let observer = self.observer.lock().ok().and_then(|slot| slot.clone());
-        let _ = std::thread::Builder::new()
-            .name("fm-sort".to_string())
-            .spawn(move || {
-                let (view, generation) = {
-                    let Ok(model) = inner.read() else { return };
-                    model.compute_view(column, ascending, model.filter())
-                };
-                let total = {
-                    let Ok(mut model) = inner.write() else { return };
-                    model.install_view(view, column, ascending, generation);
-                    model.len() as u64
-                };
-                let v = version.fetch_add(1, Ordering::SeqCst) + 1;
-                if let Some(observer) = observer {
-                    observer.on_view_changed(total, v);
-                }
-            });
+        self.request_view(|request| {
+            request.column = column.into();
+            request.ascending = ascending;
+        });
     }
 
     /// 是否显示隐藏文件。
@@ -259,29 +292,7 @@ impl DirectoryHandle {
 
     /// 设置过滤词：同样在后台线程算完再装，回调界面（带 version）。
     pub fn set_filter(&self, text: String) {
-        let inner = std::sync::Arc::clone(&self.inner);
-        let version = std::sync::Arc::clone(&self.version);
-        let observer = self.observer.lock().ok().and_then(|slot| slot.clone());
-        let _ = std::thread::Builder::new()
-            .name("fm-filter".to_string())
-            .spawn(move || {
-                let (view, column, ascending, generation) = {
-                    let Ok(model) = inner.read() else { return };
-                    let (view, generation) =
-                        model.compute_view(model.sort_column(), model.ascending(), &text);
-                    (view, model.sort_column(), model.ascending(), generation)
-                };
-                let total = {
-                    let Ok(mut model) = inner.write() else { return };
-                    model.set_filter_text(&text);
-                    model.install_view(view, column, ascending, generation);
-                    model.len() as u64
-                };
-                let v = version.fetch_add(1, Ordering::SeqCst) + 1;
-                if let Some(observer) = observer {
-                    observer.on_view_changed(total, v);
-                }
-            });
+        self.request_view(|request| request.filter = text);
     }
 
     /// 取消正在进行的读取（后台线程会在下一批检查），并停止实时监听。
@@ -1411,6 +1422,33 @@ mod tests {
     }
 
     #[test]
+    fn superseded_view_requests_never_install() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a1", "a2", "b"] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        let rec = Arc::new(Recorder::default());
+        let handle = DirectoryHandle::new(
+            dir.path().to_string_lossy().into_owned(),
+            DirectoryModel::new(fm_core::list_dir_all(dir.path()).unwrap()),
+        );
+        *handle.observer.lock().unwrap() = Some(rec.clone());
+        // 阻止后台安装，保证所有请求都已提交后才允许写入。
+        let guard = handle.inner.write().unwrap();
+        handle.sort(FfiSortColumn::Size, true);
+        handle.set_filter("b".into());
+        handle.sort(FfiSortColumn::Name, false);
+        handle.set_filter("a".into());
+        drop(guard);
+        assert!(wait_until(|| Arc::strong_count(&handle.inner) == 1));
+        assert_eq!(rec.view_changes.load(Ordering::SeqCst), 1);
+        assert_eq!(handle.version(), 1);
+        assert_eq!(rec.last_total.load(Ordering::SeqCst), 2);
+        let rows = handle.rows(0, 3);
+        assert_eq!((&*rows[0].name, &*rows[1].name), ("a2", "a1"));
+    }
+
+    #[test]
     fn rows_are_paged_and_sortable() {
         let dir = tempfile::tempdir().unwrap();
         for i in 0..30 {
@@ -1571,6 +1609,12 @@ pub enum FfiOpOutcome {
     Failed { message: String },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiRenamePair {
+    pub old_name: String,
+    pub new_name: String,
+}
+
 /// 要执行的任务，跨 FFI 版本。
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiOpTask {
@@ -1585,6 +1629,10 @@ pub enum FfiOpTask {
     Rename {
         from: String,
         to_name: String,
+    },
+    BatchRename {
+        directory: String,
+        pairs: Vec<FfiRenamePair>,
     },
     NewFolder {
         parent: String,
@@ -1615,6 +1663,10 @@ impl From<FfiOpTask> for OpTask {
             FfiOpTask::Rename { from, to_name } => OpTask::Rename {
                 from: PathBuf::from(from),
                 to_name,
+            },
+            FfiOpTask::BatchRename { directory, pairs } => OpTask::BatchRename {
+                directory: PathBuf::from(directory),
+                pairs: pairs.into_iter().map(|p| (p.old_name, p.new_name)).collect(),
             },
             FfiOpTask::NewFolder { parent, name } => OpTask::NewFolder {
                 parent: PathBuf::from(parent),

@@ -62,6 +62,7 @@ final class DirectoryLoader: ObservableObject {
         openStartedAt = Date()
         firstBatchLogged = false
         openInterval = signposter.beginInterval("open_directory")
+        modelVersion = 0
         generation &+= 1
         let myGeneration = generation
 
@@ -209,7 +210,8 @@ final class DirectoryLoader: ObservableObject {
             pendingChanges = changes
             revision += 1
         case .viewChanged(let total, let version):
-            // 排序 / 过滤在后台算完：整表重读。
+            // 回调排入主线程的次序可能与安装视图的次序不同。
+            guard version > modelVersion else { return }
             modelVersion = version
             rowCount = Int(total)
             pages.removeAll()
