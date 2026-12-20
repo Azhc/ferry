@@ -47,7 +47,7 @@ pub fn list_dir_streaming(
     batch_size: usize,
     on_batch: impl FnMut(Vec<FileEntry>),
 ) -> Result<(), ListError> {
-    list_dir_fallback_with_batch_size(path, first_batch.max(1), batch_size.max(1), on_batch)
+    list_dir_fallback_streaming(path, first_batch.max(1), batch_size.max(1), on_batch)
 }
 
 /// 同上，可指定批次大小（非 macOS 上退化为 read_dir）。
