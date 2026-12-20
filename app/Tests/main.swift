@@ -1,6 +1,6 @@
 import AppKit
 
-// xcrun swiftc -swift-version 5 app/Ferry/Services/Clipboard.swift app/Tests/main.swift -o /tmp/ferry-tests
+// xcrun swiftc -swift-version 5 app/Ferry/Services/Clipboard.swift app/Ferry/Operations/TrashUndo.swift app/Tests/main.swift -o /tmp/ferry-tests
 @MainActor
 func checkClipboard() {
     let board = NSPasteboard.withUniqueName()
@@ -44,4 +44,23 @@ func checkClipboard() {
     }
 }
 
-MainActor.assumeIsolated { checkClipboard() }
+@MainActor
+func checkTrashAlert() {
+    let failures = (1...7).map { TrashFailure(path: "/tmp/file-\($0).txt", reason: "reason-\($0)") }
+    let alert = TrashFailure.alert(for: failures)
+    precondition(alert.buttons.map(\.title) == ["保留", "永久删除"])
+    precondition(alert.buttons[0].keyEquivalent == "\r" && !alert.buttons[0].hasDestructiveAction)
+    precondition(alert.buttons[1].hasDestructiveAction && alert.buttons[1].keyEquivalent != "\r")
+    for index in 1...5 {
+        precondition(alert.informativeText.contains("file-\(index).txt"))
+        precondition(alert.informativeText.contains("reason-\(index)"))
+    }
+    precondition(!alert.informativeText.contains("file-6.txt") && alert.informativeText.contains("等 7 个"))
+    precondition(!TrashFailure.alert(for: Array(failures.prefix(5))).informativeText.contains("等 5 个"))
+}
+
+MainActor.assumeIsolated {
+    _ = NSApplication.shared
+    checkClipboard()
+    checkTrashAlert()
+}

@@ -1249,11 +1249,13 @@ struct FileListView: NSViewRepresentable {
                     }
                 }
             },
-            onTrash: { rows in
-                trash(rows.map(\.path))
+            onTrash: { [weak controller] rows in
+                guard let window = controller?.tableView.window else { return }
+                trash(rows.map(\.path), in: window)
             },
-            onDeletePermanently: { rows in
-                confirmDelete(rows.map(\.path))
+            onDeletePermanently: { [weak controller] rows in
+                guard let window = controller?.tableView.window else { return }
+                confirmDelete(rows.map(\.path), in: window)
             },
             onNewFolder: { newFolder() },
             onDropFiles: { paths, destination, copy in
@@ -1319,21 +1321,17 @@ struct FileListView: NSViewRepresentable {
         }
     }
 
-    private func trash(_ paths: [String]) {
-        guard !paths.isEmpty else { return }
+    private func trash(_ paths: [String], in window: NSWindow) {
         revalidate(paths) { surviving in
-            performTrash(surviving)
+            performTrash(surviving, in: window)
         }
     }
 
-    /// 移到废纸篓：扔后台线程做；失败的项目汇总弹一次提示，可选「永久删除」。
-    /// 成功的移除靠 FSEvents 驱动界面刷新，不再整目录重开。
-    private func performTrash(_ paths: [String]) {
-        guard !paths.isEmpty else { return }
-        let ops = operations
-        DispatchQueue.global(qos: .userInitiated).async {
+    /// 成功的移除靠 FSEvents 刷新，失败时只询问一次。
+    private func performTrash(_ paths: [String], in window: NSWindow) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak window] in
             var moved: [TrashUndo.Entry] = []
-            var failed: [String] = []
+            var failed: [TrashFailure] = []
             for path in paths {
                 var resulting: NSURL?
                 do {
@@ -1344,34 +1342,21 @@ struct FileListView: NSViewRepresentable {
                         moved.append(TrashUndo.Entry(originalPath: path, trashedPath: trashedPath))
                     }
                 } catch {
-                    NSLog("Ferry 移到废纸篓失败 %@: %@", path, error.localizedDescription)
-                    failed.append(path)
+                    failed.append(TrashFailure(path: path, reason: error.localizedDescription))
                 }
             }
-            let movedList = moved
-            let failedList = failed
-            DispatchQueue.main.async {
-                if !movedList.isEmpty {
-                    TrashUndo.shared.record(movedList)
-                }
-                if !failedList.isEmpty {
-                    let alert = NSAlert()
-                    alert.messageText = failedList.count == 1
-                        ? "「\((failedList[0] as NSString).lastPathComponent)」没能移到废纸篓"
-                        : "有 \(failedList.count) 个项目没能移到废纸篓"
-                    alert.informativeText = "可以改为永久删除（不可撤销），或保留它们。"
-                    alert.alertStyle = .warning
-                    alert.addButton(withTitle: "永久删除")
-                    alert.addButton(withTitle: "保留")
-                    if alert.runModal() == .alertFirstButtonReturn {
-                        ops.deletePermanently(failedList)
-                    }
+            DispatchQueue.main.async { [moved, failed, weak window] in
+                TrashUndo.shared.record(moved)
+                guard !failed.isEmpty, let window else { return }
+                TrashFailure.alert(for: failed).beginSheetModal(for: window) { response in
+                    guard response == .alertSecondButtonReturn else { return }
+                    confirmDelete(failed.map(\.path), in: window)
                 }
             }
         }
     }
 
-    private func confirmDelete(_ paths: [String]) {
+    private func confirmDelete(_ paths: [String], in window: NSWindow) {
         guard !paths.isEmpty else { return }
         let alert = NSAlert()
         alert.messageText = paths.count == 1
@@ -1379,12 +1364,13 @@ struct FileListView: NSViewRepresentable {
             : "确定要永久删除这 \(paths.count) 个项目吗？"
         alert.informativeText = "此操作不可撤销，也不会移到废纸篓。"
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "永久删除")
+        alert.addButton(withTitle: "永久删除").hasDestructiveAction = true
         alert.addButton(withTitle: "取消")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let ops = operations
-        revalidate(paths) { surviving in
-            ops.deletePermanently(surviving)
+        alert.beginSheetModal(for: window) { response in
+            guard response == .alertFirstButtonReturn else { return }
+            revalidate(paths) { surviving in
+                operations.deletePermanently(surviving)
+            }
         }
     }
 

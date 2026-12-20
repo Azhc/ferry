@@ -1,4 +1,22 @@
-import Foundation
+import AppKit
+
+struct TrashFailure {
+    let path: String
+    let reason: String
+
+    @MainActor
+    static func alert(for failures: [TrashFailure]) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = "有 \(failures.count) 个项目没能移到废纸篓"
+        var details = failures.prefix(5).map { "「\(($0.path as NSString).lastPathComponent)」\n\($0.reason)" }
+        if failures.count > 5 { details.append("…等 \(failures.count) 个项目") }
+        alert.informativeText = details.joined(separator: "\n\n")
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "保留")
+        alert.addButton(withTitle: "永久删除").hasDestructiveAction = true
+        return alert
+    }
+}
 
 /// 记录「移到废纸篓」的操作，支持 ⌘Z 撤销（把项目从废纸篓移回原位置）。
 ///
