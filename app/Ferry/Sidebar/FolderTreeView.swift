@@ -266,9 +266,9 @@ final class MountedVolumes: ObservableObject {
                     // 外接盘和磁盘映像用系统给的卷图标（和 Finder 边栏一致），
                     // 读图标是磁盘访问，所以也在这个后台任务里做。
                     let image = NSWorkspace.shared.icon(forFile: url.path)
-                    return VolumeItem(path: url.path,
-                                      title: values?.volumeName ?? url.lastPathComponent,
-                                      icon: image)
+                    // 根卷的 volumeName 是电脑名，侧栏统一显示「启动磁盘」。
+                    let title = url.path == "/" ? "启动磁盘" : (values?.volumeName ?? url.lastPathComponent)
+                    return VolumeItem(path: url.path, title: title, icon: image)
                 }
             }.value
             if !Task.isCancelled { self?.items = result }
