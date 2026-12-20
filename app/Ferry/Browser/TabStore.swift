@@ -81,6 +81,21 @@ final class TabStore: ObservableObject {
         save()
     }
 
+    /// 供标签视图关闭自己（视图里拿不到 TabStore）。
+    @MainActor enum Bridge {
+        static weak var store: TabStore?
+    }
+
+    /// 拖动标签排序。
+    func move(_ id: UUID, before target: UUID) {
+        guard id != target,
+              let from = tabs.firstIndex(where: { $0.id == id }),
+              let to = tabs.firstIndex(where: { $0.id == target }) else { return }
+        let tab = tabs.remove(at: from)
+        tabs.insert(tab, at: to > from ? to : to)
+        save()
+    }
+
     func closeCurrent() {
         guard let selectedID else { return }
         close(selectedID)

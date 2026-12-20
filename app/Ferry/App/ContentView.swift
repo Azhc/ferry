@@ -79,6 +79,7 @@ struct ContentView: View {
             }
         }
         .onAppear {
+            TabStore.Bridge.store = tabStore
             FullDiskAccess.shared.refresh()
             FocusedValuesBridge.shared.back = { tabStore.selectedTab?.browser.goBack() }
             FocusedValuesBridge.shared.forward = { tabStore.selectedTab?.browser.goForward() }
@@ -120,54 +121,36 @@ struct ContentView: View {
     // MARK: - 标签栏
 
     private var tabBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 4) {
             HStack(spacing: 2) {
                 ForEach(tabStore.tabs) { tab in
-                    tabButton(tab)
+                    tabButton(tab).frame(maxWidth: 240)
                 }
-                Button {
-                    tabStore.newTab()
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 10, weight: .semibold))
-                }
-                .buttonStyle(.borderless)
-                .padding(.leading, 4)
-                .help("新建标签（⌘T）")
-                Spacer(minLength: 0)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity)
+            Button { tabStore.newTab() } label: { Image(systemName: "plus") }
+                .buttonStyle(.borderless).help("新建标签（⌘T）")
+                .accessibilityLabel("新建标签")
         }
-        .frame(height: 30)
+        .padding(.horizontal, 8).frame(height: 30)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) { tabStore.newTab() }
     }
 
     private func tabButton(_ tab: TabStore.Tab) -> some View {
-        let isSelected = tabStore.selectedID == tab.id
-        return HStack(spacing: 4) {
-            Image(systemName: "folder")
-                .font(.system(size: 10))
-            Text(preferences.displayName(names.name(tab.browser.currentPath)))
-                .font(.system(size: 11))
-                .lineLimit(1)
-            Button {
-                tabStore.close(tab.id)
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 8, weight: .bold))
+        TabBarButton(tab: tab, isSelected: tabStore.selectedID == tab.id,
+                     title: preferences.displayName(names.name(tab.browser.currentPath)))
+            .onTapGesture { tabStore.select(tab.id) }
+            .gesture(TapGesture().modifiers(.control).onEnded { tabStore.close(tab.id) })
+            .help(tab.browser.currentPath)
+            .onDrag { NSItemProvider(object: tab.id.uuidString as NSString) }
+            .dropDestination(for: String.self) { items, _ in
+                guard let id = items.first.flatMap(UUID.init(uuidString:)) else { return false }
+                tabStore.move(id, before: tab.id)
+                return true
             }
-            .buttonStyle(.borderless)
-            .opacity(isSelected ? 1 : 0.5)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3)
-        .background(
-            RoundedRectangle(cornerRadius: 5)
-                .fill(isSelected ? Color(nsColor: .selectedContentBackgroundColor).opacity(0.25)
-                                 : Color.clear)
-        )
-        .contentShape(Rectangle())
-        .onTapGesture { tabStore.select(tab.id) }
+            .contextMenu { Button("关闭标签") { tabStore.close(tab.id) } }
     }
 
 }
@@ -423,5 +406,35 @@ struct StatusBar: View {
             }.value
             if !Task.isCancelled { available = value }
         }
+    }
+}
+
+/// 标签：平分宽度，关闭按钮只在悬停或选中时出现。
+private struct TabBarButton: View {
+    let tab: TabStore.Tab
+    let isSelected: Bool
+    let title: String
+    @State private var hovering = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "xmark")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .opacity(isSelected || hovering ? 1 : 0)
+                .onTapGesture { TabStore.Bridge.store?.close(tab.id) }
+                .accessibilityLabel("关闭标签")
+                .help("关闭标签（⌘W）").accessibilityLabel("关闭标签")
+            Image(systemName: "folder").font(.system(size: 10)).foregroundStyle(.secondary)
+            Text(title).font(.system(size: 11)).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .frame(maxWidth: 240)
+        .background(isSelected ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear),
+                    in: RoundedRectangle(cornerRadius: 6))
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
     }
 }
