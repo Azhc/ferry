@@ -54,6 +54,12 @@ Ferry 使用 SwiftUI 和 AppKit，详细信息视图使用 NSTableView。Rust �
 - [ ] 图标视图补齐复制、剪切、粘贴、重命名、删除、拖拽与右键菜单。
 - [ ] 中英文 README 补充 ad-hoc 签名的应用升级后需要重新授权的说明。
 
+## U1 中文菜单和设置窗口 · 方案
+
+已核对 `main` 上四批合并和后两轮修复。基线为 `ac7d158`。本阶段不改 Rust 接口。先从构建产物核对开发语言、可用本地化及日期、字节输出。调整 Xcode 工程的区域和资源，随后在 `FerryApp` 的系统菜单分组里注册命令，保留响应链和「前往」。
+
+把 `Services/ViewSettings.swift` 迁为 `AppSettings.swift`，集中登记默认值、原键兼容和重置范围。`TabStore` 同步已有及新标签的隐藏项设置。`Settings/SettingsView.swift` 提供通用、显示、边栏、文件操作、高级五张表单。先验证旧键、默认值、重启和非设置键保留，再在独立应用副本中检查窗口、菜单、五页表单的明暗效果。截图放在 `testdata/screenshots/`。U2 再接通新增行为。
+
 ## 复验命令
 
 在仓库根目录执行。文件操作仅使用临时目录或 `testdata/` 下的专用测试目录。

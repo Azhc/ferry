@@ -264,7 +264,7 @@
 			};
 			buildConfigurationList = 1A0000000000000000000015 /* Build configuration list for PBXProject "Ferry" */;
 			compatibilityVersion = "Xcode 14.0";
-			developmentRegion = en;
+			developmentRegion = "zh-Hans";
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				en,
