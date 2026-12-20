@@ -31,6 +31,9 @@ final class Clipboard {
     func clear() {
         paths = []
         isCut = false
+        // 系统剪贴板也要清掉：否则下次 ⌘V 会从系统剪贴板里重新拿到刚移动过的路径，
+        // 把同一个文件再复制一份。
+        NSPasteboard.general.clearContents()
         NotificationCenter.default.post(name: Self.didChange, object: nil)
     }
 
