@@ -9,8 +9,8 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, RwLock};
 
 use fm_core::{
-    ConflictChoice, DirectoryModel, EntryKind, FileEntry, ListError, OpOutcome, OpProgress,
-    OpTask, SortColumn, TaskHandle, TaskRunner,
+    ConflictChoice, DirectoryModel, EntryKind, FileEntry, ListError, OpOutcome, OpProgress, OpTask,
+    SortColumn, TaskHandle, TaskRunner,
 };
 
 uniffi::setup_scaffolding!();
@@ -177,7 +177,9 @@ impl DirectoryHandle {
     // 基于最近一次请求合并条件，避免刚点完排序又输入过滤词时丢掉排序。
     fn request_view(&self, update: impl FnOnce(&mut ViewRequest)) {
         let request = {
-            let Ok(mut latest) = self.requested.lock() else { return };
+            let Ok(mut latest) = self.requested.lock() else {
+                return;
+            };
             latest.sequence += 1;
             update(&mut latest);
             latest.clone()
@@ -187,7 +189,12 @@ impl DirectoryHandle {
         let version = Arc::clone(&self.version);
         let observer = self.observer.lock().ok().and_then(|slot| slot.clone());
         std::thread::spawn(move || {
-            let ViewRequest { sequence, column, ascending, filter } = request;
+            let ViewRequest {
+                sequence,
+                column,
+                ascending,
+                filter,
+            } = request;
             let (view, generation) = {
                 let Ok(model) = inner.read() else { return };
                 model.compute_view(column, ascending, &filter)
@@ -200,7 +207,10 @@ impl DirectoryHandle {
                 }
                 model.set_filter_text(&filter);
                 model.install_view(view, column, ascending, generation);
-                (model.len() as u64, version.fetch_add(1, Ordering::SeqCst) + 1)
+                (
+                    model.len() as u64,
+                    version.fetch_add(1, Ordering::SeqCst) + 1,
+                )
             };
             if let Some(observer) = observer {
                 observer.on_view_changed(total, version);
@@ -256,7 +266,8 @@ impl DirectoryHandle {
         let Some(model) = self.read_model() else {
             return vec![None; paths.len()];
         };
-        let wanted: Vec<std::path::PathBuf> = paths.into_iter().map(std::path::PathBuf::from).collect();
+        let wanted: Vec<std::path::PathBuf> =
+            paths.into_iter().map(std::path::PathBuf::from).collect();
         model.indices_of_paths(&wanted)
     }
 
@@ -330,8 +341,7 @@ pub fn complete_path(input: String, cwd: String, limit: u32) -> Vec<String> {
 /// 只列子文件夹，供左侧文件夹树懒加载。返回绝对路径。
 #[uniffi::export]
 pub fn list_subdirectories(path: String, limit: u32) -> Vec<String> {
-    fm_core::list_subdirectories(std::path::Path::new(&path), limit as usize)
-        .unwrap_or_default()
+    fm_core::list_subdirectories(std::path::Path::new(&path), limit as usize).unwrap_or_default()
 }
 
 /// 一个访达标签：名字 + 颜色序号（0 无颜色，1 灰 2 绿 3 紫 4 蓝 5 黄 6 红 7 橙）。
@@ -494,7 +504,11 @@ impl SearchIndex {
 
     pub fn status(&self) -> FfiIndexStatus {
         FfiIndexStatus {
-            ready: self.index.read().map(|slot| slot.is_some()).unwrap_or(false),
+            ready: self
+                .index
+                .read()
+                .map(|slot| slot.is_some())
+                .unwrap_or(false),
             building: self.building.load(Ordering::Relaxed),
             entries: self.entries.load(Ordering::Relaxed),
         }
@@ -836,7 +850,8 @@ pub fn open_directory(path: String, observer: Arc<dyn DirectoryObserver>) -> Arc
             let reading_for_watch = Arc::clone(&reading);
             // 监听会把路径规范化（/tmp → /private/tmp），模型里的路径来自
             // 调用方传入的写法。这里记下规范化后的目录，事件路径按它还原。
-            let canonical_dir = std::fs::canonicalize(&dir_path).unwrap_or_else(|_| dir_path.clone());
+            let canonical_dir =
+                std::fs::canonicalize(&dir_path).unwrap_or_else(|_| dir_path.clone());
             let early_watcher = fm_core::watch_directory(&dir_path, move |event| {
                 let mut slot = match buffer_for_watch.lock() {
                     Ok(slot) => slot,
@@ -1105,7 +1120,10 @@ mod tests {
             version: u64,
             total: u64,
         ) {
-            self.changes.lock().unwrap().push((inserted, removed, updated));
+            self.changes
+                .lock()
+                .unwrap()
+                .push((inserted, removed, updated));
             self.last_version.store(version, Ordering::SeqCst);
             self.last_total.store(total, Ordering::SeqCst);
         }
@@ -1352,8 +1370,14 @@ mod tests {
             "两个任务都应有结束回调"
         );
         let finished = rec.finished.lock().unwrap().clone();
-        let first_outcome = finished.iter().find(|(id, _)| *id == first).map(|(_, o)| o.clone());
-        let second_outcome = finished.iter().find(|(id, _)| *id == second).map(|(_, o)| o.clone());
+        let first_outcome = finished
+            .iter()
+            .find(|(id, _)| *id == first)
+            .map(|(_, o)| o.clone());
+        let second_outcome = finished
+            .iter()
+            .find(|(id, _)| *id == second)
+            .map(|(_, o)| o.clone());
         assert!(
             matches!(first_outcome, Some(FfiOpOutcome::Done { .. })),
             "第一个任务应完成，实际 {first_outcome:?}"
@@ -1399,7 +1423,8 @@ mod tests {
             small.to_string_lossy().into_owned(),
             big.to_string_lossy().into_owned(),
         ];
-        let _handle = compute_folder_sizes(paths.clone(), Arc::clone(&rec) as Arc<dyn SizeObserver>);
+        let _handle =
+            compute_folder_sizes(paths.clone(), Arc::clone(&rec) as Arc<dyn SizeObserver>);
         assert!(
             wait_until(|| rec.done.load(Ordering::SeqCst) == 1),
             "等不到 on_done"
@@ -1426,8 +1451,10 @@ mod tests {
             std::fs::write(dir.join(format!("f{i}.txt")), vec![b'x'; 16]).unwrap();
         }
         let rec = Arc::new(SizeRecorder::default());
-        let handle =
-            compute_folder_sizes(vec![dir.to_string_lossy().into_owned()], Arc::clone(&rec) as Arc<dyn SizeObserver>);
+        let handle = compute_folder_sizes(
+            vec![dir.to_string_lossy().into_owned()],
+            Arc::clone(&rec) as Arc<dyn SizeObserver>,
+        );
         handle.cancel();
         assert!(
             wait_until(|| rec.done.load(Ordering::SeqCst) == 1),
@@ -1516,7 +1543,12 @@ mod tests {
                 self.started.lock().unwrap().push(title);
             }
             fn on_progress(&self, _task_id: u64, _progress: FfiOpProgress) {}
-            fn on_conflict(&self, _task_id: u64, _source: String, _destination: String) -> FfiConflictChoice {
+            fn on_conflict(
+                &self,
+                _task_id: u64,
+                _source: String,
+                _destination: String,
+            ) -> FfiConflictChoice {
                 FfiConflictChoice::Replace
             }
             fn on_finished(&self, _task_id: u64, outcome: FfiOpOutcome) {
@@ -1617,10 +1649,19 @@ pub struct FfiOpProgress {
 /// 任务结果，跨 FFI 版本。
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiOpOutcome {
-    Done { copied: u64, skipped: u64 },
-    PartiallyDone { copied: u64, skipped: u64, warnings: Vec<String> },
+    Done {
+        copied: u64,
+        skipped: u64,
+    },
+    PartiallyDone {
+        copied: u64,
+        skipped: u64,
+        warnings: Vec<String>,
+    },
     Cancelled,
-    Failed { message: String },
+    Failed {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -1680,7 +1721,10 @@ impl From<FfiOpTask> for OpTask {
             },
             FfiOpTask::BatchRename { directory, pairs } => OpTask::BatchRename {
                 directory: PathBuf::from(directory),
-                pairs: pairs.into_iter().map(|p| (p.old_name, p.new_name)).collect(),
+                pairs: pairs
+                    .into_iter()
+                    .map(|p| (p.old_name, p.new_name))
+                    .collect(),
             },
             FfiOpTask::NewFolder { parent, name } => OpTask::NewFolder {
                 parent: PathBuf::from(parent),
@@ -1716,12 +1760,15 @@ impl fm_core::OpObserver for ObserverAdapter {
     }
 
     fn on_progress(&self, progress: OpProgress) {
-        self.inner.on_progress(self.task_id, FfiOpProgress {
-            done_bytes: progress.done_bytes,
-            total_bytes: progress.total_bytes,
-            current: progress.current,
-            bytes_per_second: progress.bytes_per_second,
-        });
+        self.inner.on_progress(
+            self.task_id,
+            FfiOpProgress {
+                done_bytes: progress.done_bytes,
+                total_bytes: progress.total_bytes,
+                current: progress.current,
+                bytes_per_second: progress.bytes_per_second,
+            },
+        );
     }
 
     fn on_conflict(&self, source: String, destination: String) -> ConflictChoice {
@@ -1733,9 +1780,15 @@ impl fm_core::OpObserver for ObserverAdapter {
     fn on_finished(&self, outcome: OpOutcome) {
         let ffi = match outcome {
             OpOutcome::Done { copied, skipped } => FfiOpOutcome::Done { copied, skipped },
-            OpOutcome::PartiallyDone { copied, skipped, warnings } => {
-                FfiOpOutcome::PartiallyDone { copied, skipped, warnings }
-            }
+            OpOutcome::PartiallyDone {
+                copied,
+                skipped,
+                warnings,
+            } => FfiOpOutcome::PartiallyDone {
+                copied,
+                skipped,
+                warnings,
+            },
             OpOutcome::Cancelled => FfiOpOutcome::Cancelled,
             OpOutcome::Failed(message) => FfiOpOutcome::Failed { message },
         };

@@ -103,3 +103,31 @@ xcodebuild -project app/Ferry.xcodeproj -scheme Ferry build
 保留 NavigationSplitView、NSTableView 与 NSCollectionView。先在 `ContentView` 和 `FerryApp` 迁移统一窗口工具栏，验证地址栏宽度。随后调整 `FileListView` 的列宽与类型缓存，`FolderTreeView` 改成单个带分组的源列表，新增共享的显示名缓存。`TabContentView` 统一加载、空状态、权限失败和目录消失提示，引入卷容量状态与选中汇总。`PreviewPane` 改为可调整宽度的预览与文件信息。最后处理标签交互、图标选中样式、地址栏错误、权限条和辅助功能。
 
 每项先截对照图，再用虚拟屏的测试窗口检查两套外观，构建后逐项提交。使用 macOS 14 目标编译，SDK 已确认 `ContentUnavailableView` 可用，卷容量键从 macOS 10.13 可用。只用后台任务访问文件属性和卷信息，不变更 FFI。
+
+### U3 A2–A5 记录
+
+- A2 工具栏迁入标题栏后，760 点窄窗曾把右侧控件挤进溢出菜单；改为按内容区宽度计算地址栏宽度，两套外观都能同时显示导航、地址栏、视图切换和搜索。
+- A3 名称列吸收余宽，类型列改为 UTType 本地化名称并缓存。类型排序仍由 Rust 按 `FfiEntryKind` 决定，可能与种类名顺序不同。
+- A4 侧栏改为单一源列表，分组行由系统绘制。显示名缓存和卷列表都在后台取，隐藏目录沿用补全接口。
+- A5 空文件夹与无权限使用 `ContentUnavailableView`，读取超过 0.3 秒才出现进度指示；目录消失改为底部提示条，4 秒后淡出。截图 `ui-A5-空状态-*`。
+
+### U3 A6–A10 记录
+
+- A6 状态栏显示项数与选中汇总，卷可用空间在后台读取。A7 预览窗格分预览与信息两段，信息在后台取，宽度可拖动并记住。A8 标签平分宽度、悬停显示关闭按钮、⌃点关闭、拖动排序。A9 图标视图改为 Finder 式选中背景与细描边。A10 地址栏错误改为弹出提示，权限条改为圆角信息条。
+- 截图 `ui-A6-状态栏-*`、`ui-A7-预览-*`、`ui-A8-标签栏-*`、`ui-A9-图标-*`、`ui-A10-细节-*`，均已检查浅色与深色。未做 App 图标。
+
+## U4 收尾 · 方案
+
+在虚拟屏测试窗口里重新生成列表、图标、预览、空文件夹与五页设置的最终截图，检查两种外观。更新中英文 README 的功能列表和设置页截图，并把 `docs/images/` 中过时的演示图替换。最后跑 Rust 测试、Clippy 与 Xcode 构建，合并回 main。
+
+## U4 收尾 · 方案
+
+在虚拟屏测试窗口里重新生成列表、图标、预览、空文件夹与五页设置的最终截图，检查两种外观。更新中英文 README 的功能列表和设置页截图，并把 `docs/images/` 中过时的演示图替换。最后跑 Rust 测试、Clippy 与 Xcode 构建，合并回 main。
+
+### U4 结果
+
+- 最终截图在 `testdata/screenshots/ui-final/`，浅色与深色各一套：列表、图标、预览、空文件夹，以及设置五页。
+- `docs/images/list.png`、`icons.png`、`preview.png` 已替换为本次截图，新增 `settings.png`。中英文 README 增加设置窗口与统一工具栏说明。
+- `cargo test --workspace`、`cargo clippy --all-targets -- -D warnings`、`xcodebuild` 均通过。
+- 未做 App 图标：本轮没有图标素材，保留系统默认。
+- 已知限制：类型列名称来自 UTType，排序仍按 Rust 的文件种类；自动冲突选择只统计本任务的保留与跳过次数；虚拟屏验收未展开真实系统菜单栏，只检查应用实际命令表。

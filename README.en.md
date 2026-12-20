@@ -19,8 +19,12 @@ A native macOS file manager: looks like a Mac, works like Windows Explorer.
 - Finder tags, hidden files toggle
 - Icon view with on-demand thumbnails
 - Folder sizes, global file-name search, batch rename
+- Settings window (⌘,) with General, Display, Sidebar, File Operations and Advanced pages, applied live and remembered
+- Unified title-bar toolbar, grouped source-list sidebar, status bar and a resizable preview pane with file info
 
 ![Icon view](docs/images/icons.png)
+
+![Settings](docs/images/settings.png)
 
 ## Build
 

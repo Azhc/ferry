@@ -210,10 +210,7 @@ mod tests {
     use std::sync::mpsc::channel;
     use std::time::Instant;
 
-    fn wait_for_paths(
-        rx: &mpsc::Receiver<WatchEvent>,
-        timeout: Duration,
-    ) -> Option<Vec<PathBuf>> {
+    fn wait_for_paths(rx: &mpsc::Receiver<WatchEvent>, timeout: Duration) -> Option<Vec<PathBuf>> {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             match rx.recv_timeout(Duration::from_millis(50)) {
@@ -314,7 +311,6 @@ mod tests {
         }
     }
 
-
     /// 用符号链接路径监听时也要能收到子项变化（/tmp 实际是 /private/tmp）。
     #[test]
     fn works_through_symlinked_path() {
@@ -337,7 +333,9 @@ mod tests {
 
         let paths = wait_for_paths(&rx, Duration::from_secs(20)).expect("应收到变化路径");
         assert!(
-            paths.iter().any(|p| p.file_name().unwrap() == "through-link.txt"),
+            paths
+                .iter()
+                .any(|p| p.file_name().unwrap() == "through-link.txt"),
             "符号链接路径监听应能收到事件：{paths:?}"
         );
     }

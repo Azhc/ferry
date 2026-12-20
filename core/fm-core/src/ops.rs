@@ -17,12 +17,21 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpTask {
     /// 复制文件或目录到目标目录（或目标路径）。
-    Copy { sources: Vec<PathBuf>, destination: PathBuf },
+    Copy {
+        sources: Vec<PathBuf>,
+        destination: PathBuf,
+    },
     /// 移动文件或目录到目标目录。
-    Move { sources: Vec<PathBuf>, destination: PathBuf },
+    Move {
+        sources: Vec<PathBuf>,
+        destination: PathBuf,
+    },
     /// 重命名（同目录内改名）。
     Rename { from: PathBuf, to_name: String },
-    BatchRename { directory: PathBuf, pairs: Vec<(String, String)> },
+    BatchRename {
+        directory: PathBuf,
+        pairs: Vec<(String, String)>,
+    },
     /// 新建文件夹。
     NewFolder { parent: PathBuf, name: String },
     /// 永久删除。
@@ -131,7 +140,10 @@ impl OpProgress {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpOutcome {
     /// 全部完成。`copied` 是实际处理的条目数，`skipped` 是被冲突跳过的条目数。
-    Done { copied: u64, skipped: u64 },
+    Done {
+        copied: u64,
+        skipped: u64,
+    },
     /// 任务主体完成，但有非致命问题需要告诉用户（例如跨卷移动后删源失败）。
     PartiallyDone {
         copied: u64,
@@ -361,8 +373,14 @@ fn run_transfer(
         return result;
     }
     match result {
-        OpOutcome::Failed(message) => OpOutcome::Failed(format!("{message}；{}", warnings.join("；"))),
-        OpOutcome::Done { copied, skipped } => OpOutcome::PartiallyDone { copied, skipped, warnings },
+        OpOutcome::Failed(message) => {
+            OpOutcome::Failed(format!("{message}；{}", warnings.join("；")))
+        }
+        OpOutcome::Done { copied, skipped } => OpOutcome::PartiallyDone {
+            copied,
+            skipped,
+            warnings,
+        },
         other => other,
     }
 }
@@ -532,10 +550,17 @@ fn transfer_items(
     }
 
     state.report(true);
-    OpOutcome::Done { copied: state.copied, skipped: state.skipped }
+    OpOutcome::Done {
+        copied: state.copied,
+        skipped: state.skipped,
+    }
 }
 
-fn run_batch_rename(directory: &Path, pairs: &[(String, String)], state: &mut RunState<'_>) -> OpOutcome {
+fn run_batch_rename(
+    directory: &Path,
+    pairs: &[(String, String)],
+    state: &mut RunState<'_>,
+) -> OpOutcome {
     let valid = |name: &str| {
         !name.trim().is_empty() && !matches!(name, "." | "..") && !name.contains(['/', ':', '\0'])
     };
@@ -564,8 +589,11 @@ fn run_batch_rename(directory: &Path, pairs: &[(String, String)], state: &mut Ru
         let mut errors = Vec::new();
         for (current, previous) in undo.into_iter().rev() {
             if let Err(error) = rename_exclusive(current, previous) {
-                errors.push(format!("无法恢复「{}」，文件保留在 {}（{error}）",
-                    display_name(previous), current.display()));
+                errors.push(format!(
+                    "无法恢复「{}」，文件保留在 {}（{error}）",
+                    display_name(previous),
+                    current.display()
+                ));
             }
         }
         if !errors.is_empty() {
@@ -577,7 +605,10 @@ fn run_batch_rename(directory: &Path, pairs: &[(String, String)], state: &mut Ru
             None => OpOutcome::Cancelled,
         };
     }
-    OpOutcome::Done { copied: pairs.len() as u64, skipped: 0 }
+    OpOutcome::Done {
+        copied: pairs.len() as u64,
+        skipped: 0,
+    }
 }
 
 fn run_rename(from: &Path, to_name: &str, state: &mut RunState<'_>) -> OpOutcome {
@@ -699,8 +730,7 @@ fn copy_path(source: &Path, target: &Path, state: &mut RunState<'_>) -> Result<(
     if meta.is_dir() && !meta.file_type().is_symlink() {
         // 目录：先用默认权限建目录（保证子项写得进去），递归复制子项，
         // 最后再把权限 / 标签 / 修改时间等元数据写回去。
-        fs::create_dir(target)
-            .map_err(|e| TransferError::Failed(format!("创建目录失败：{e}")))?;
+        fs::create_dir(target).map_err(|e| TransferError::Failed(format!("创建目录失败：{e}")))?;
         let children = fs::read_dir(source)
             .map_err(|e| TransferError::Failed(format!("读取目录失败：{e}")))?;
         for child in children {
@@ -761,11 +791,7 @@ extern "C" {
     ) -> libc::c_int;
 
     /// `int clonefile(const char *src, const char *dst, uint32_t flags)`
-    fn clonefile(
-        src: *const libc::c_char,
-        dst: *const libc::c_char,
-        flags: u32,
-    ) -> libc::c_int;
+    fn clonefile(src: *const libc::c_char, dst: *const libc::c_char, flags: u32) -> libc::c_int;
 
     /// `copyfile_state_t copyfile_state_alloc(void)`
     fn copyfile_state_alloc() -> *mut libc::c_void;
@@ -790,11 +816,7 @@ extern "C" {
     /// `int renamex_np(const char *from, const char *to, unsigned int flags)`
     ///
     /// 支持 `RENAME_SWAP`（原子交换）与 `RENAME_EXCL`（目标存在则失败）。
-    fn renamex_np(
-        from: *const libc::c_char,
-        to: *const libc::c_char,
-        flags: u32,
-    ) -> libc::c_int;
+    fn renamex_np(from: *const libc::c_char, to: *const libc::c_char, flags: u32) -> libc::c_int;
 }
 
 /// 是否允许用 clonefile。
@@ -813,7 +835,10 @@ fn clone_allowed() -> bool {
 /// 同卷复制用 clonefile，失败返回错误让调用方退回 copyfile。
 fn clone_file(source: &Path, target: &Path) -> io::Result<()> {
     if !clone_allowed() {
-        return Err(io::Error::new(io::ErrorKind::Unsupported, "已禁用 clonefile"));
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "已禁用 clonefile",
+        ));
     }
     #[cfg(target_os = "macos")]
     {
@@ -1071,10 +1096,10 @@ fn swap_in(staging: &Path, target: &Path) -> Result<(), String> {
 
         const RENAME_SWAP: u32 = 0x0000_0002;
 
-        let src = CString::new(staging.as_os_str().as_bytes())
-            .map_err(|_| "路径含 NUL".to_string())?;
-        let dst = CString::new(target.as_os_str().as_bytes())
-            .map_err(|_| "路径含 NUL".to_string())?;
+        let src =
+            CString::new(staging.as_os_str().as_bytes()).map_err(|_| "路径含 NUL".to_string())?;
+        let dst =
+            CString::new(target.as_os_str().as_bytes()).map_err(|_| "路径含 NUL".to_string())?;
         // SAFETY: 两个路径都是以 NUL 结尾的有效 C 字符串。
         let rc = unsafe { renamex_np(src.as_ptr(), dst.as_ptr(), RENAME_SWAP) };
         if rc == 0 {
@@ -1116,7 +1141,14 @@ fn copy_dir_metadata(source: &Path, target: &Path) -> io::Result<()> {
         let to = CString::new(target.as_os_str().as_bytes())
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "路径含 NUL"))?;
         // SAFETY: 两个路径都是以 NUL 结尾的有效 C 字符串。
-        let rc = unsafe { copyfile(from.as_ptr(), to.as_ptr(), std::ptr::null_mut(), COPYFILE_METADATA) };
+        let rc = unsafe {
+            copyfile(
+                from.as_ptr(),
+                to.as_ptr(),
+                std::ptr::null_mut(),
+                COPYFILE_METADATA,
+            )
+        };
         if rc != 0 {
             return Err(io::Error::last_os_error());
         }
@@ -1150,16 +1182,24 @@ thread_local! {
 
 fn force_cross_volume() -> bool {
     #[cfg(test)]
-    { CROSS_VOLUME.get() }
+    {
+        CROSS_VOLUME.get()
+    }
     #[cfg(not(test))]
-    { false }
+    {
+        false
+    }
 }
 
 fn fail_landing() -> bool {
     #[cfg(test)]
-    { FAIL_LANDING.get() }
+    {
+        FAIL_LANDING.get()
+    }
     #[cfg(not(test))]
-    { false }
+    {
+        false
+    }
 }
 
 /// 删除见底的源（跨卷移动的最后一步）。
@@ -1257,7 +1297,15 @@ pub fn unique_path(path: &Path) -> PathBuf {
         }
     }
     // 理论上到不了这里；兜底加进程号避免死循环。
-    parent.join(format!("{stem} {}{}", std::process::id(), if ext.is_empty() { String::new() } else { format!(".{ext}") }))
+    parent.join(format!(
+        "{stem} {}{}",
+        std::process::id(),
+        if ext.is_empty() {
+            String::new()
+        } else {
+            format!(".{ext}")
+        }
+    ))
 }
 
 /// 拆成「主干」和「扩展名」。以 `.` 开头的隐藏文件不当作有扩展名。
@@ -1911,7 +1959,6 @@ mod tests {
         assert!(dst_dir.join("s.txt").exists());
     }
 
-
     // MARK: - 数据安全（第一批）
 
     /// 把文件夹复制到它自己的子目录里必须被拒绝，否则会无限递归。
@@ -2008,10 +2055,7 @@ mod tests {
             matches!(outcome, OpOutcome::Failed(_)),
             "目标是源的上级目录时必须拒绝，实际 {outcome:?}"
         );
-        assert!(
-            inner.join("data.txt").exists(),
-            "数据不能被删掉"
-        );
+        assert!(inner.join("data.txt").exists(), "数据不能被删掉");
     }
 
     /// 替换失败时旧目标必须还在（不能先删后复制）。
@@ -2065,7 +2109,10 @@ mod tests {
         // 恢复权限，避免临时目录删不掉。
         let _ = fs::set_permissions(&blocked, fs::Permissions::from_mode(0o755));
 
-        assert!(matches!(outcome, OpOutcome::Failed(_)), "应失败，实际 {outcome:?}");
+        assert!(
+            matches!(outcome, OpOutcome::Failed(_)),
+            "应失败，实际 {outcome:?}"
+        );
         assert!(!dst.exists(), "失败后不能留下半截目标目录");
     }
 
@@ -2148,7 +2195,10 @@ mod tests {
         let b = dir.path().join("b.txt");
         fs::write(&a, b"a").unwrap();
         fs::write(&b, b"b").unwrap();
-        assert!(rename_exclusive(&a, &b).is_err(), "目标存在时 RENAME_EXCL 应失败");
+        assert!(
+            rename_exclusive(&a, &b).is_err(),
+            "目标存在时 RENAME_EXCL 应失败"
+        );
         assert_eq!(fs::read_to_string(&a).unwrap(), "a");
         assert_eq!(fs::read_to_string(&b).unwrap(), "b");
 
@@ -2255,7 +2305,10 @@ mod tests {
             "只读目录应能复制，实际 {outcome:?}"
         );
         let copied = dst.join("ro");
-        assert_eq!(fs::read_to_string(copied.join("inner.txt")).unwrap(), "data");
+        assert_eq!(
+            fs::read_to_string(copied.join("inner.txt")).unwrap(),
+            "data"
+        );
         assert_eq!(
             fs::read_to_string(copied.join("sub/deep.txt")).unwrap(),
             "deep"
@@ -2370,15 +2423,23 @@ mod tests {
         let result = TaskRunner::new().run(
             &OpTask::BatchRename {
                 directory: root.into(),
-                pairs: vec![("first".into(), "second".into()), ("second".into(), "taken".into())],
+                pairs: vec![
+                    ("first".into(), "second".into()),
+                    ("second".into(), "taken".into()),
+                ],
             },
             &rec,
         );
         for name in ["first", "second", "taken"] {
-            assert_eq!(fs::read_to_string(root.join(name)).as_deref().ok(), Some(name));
+            assert_eq!(
+                fs::read_to_string(root.join(name)).as_deref().ok(),
+                Some(name)
+            );
         }
         assert_eq!(fs::read_dir(root).unwrap().count(), 3);
-        assert!(matches!(result, OpOutcome::Failed(msg) if msg.contains("second") && msg.contains("已恢复")));
+        assert!(
+            matches!(result, OpOutcome::Failed(msg) if msg.contains("second") && msg.contains("已恢复"))
+        );
     }
 
     #[test]
@@ -2387,13 +2448,15 @@ mod tests {
         let root = dir.path();
         fs::write(root.join("a"), b"first").unwrap();
         fs::write(root.join("b"), b"second").unwrap();
-        let run = |second: &str| TaskRunner::new().run(
-            &OpTask::BatchRename {
-                directory: root.into(),
-                pairs: vec![("a".into(), "b".into()), (second.into(), "a".into())],
-            },
-            &Recorder::new(ConflictChoice::Cancel),
-        );
+        let run = |second: &str| {
+            TaskRunner::new().run(
+                &OpTask::BatchRename {
+                    directory: root.into(),
+                    pairs: vec![("a".into(), "b".into()), (second.into(), "a".into())],
+                },
+                &Recorder::new(ConflictChoice::Cancel),
+            )
+        };
         assert!(matches!(run("missing"), OpOutcome::Failed(_)));
         assert_eq!(fs::read(root.join("a")).unwrap(), b"first");
         assert!(matches!(run("b"), OpOutcome::Done { copied: 2, .. }));
@@ -2425,8 +2488,13 @@ mod tests {
         fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(fs::read(dst.join("first")).unwrap(), b"keep");
         assert_eq!(fs::read(first).unwrap(), b"keep");
-        let OpOutcome::Failed(message) = result else { panic!("{result:?}") };
-        assert!(message.contains("没能删除") && message.contains("失败"), "{message}");
+        let OpOutcome::Failed(message) = result else {
+            panic!("{result:?}")
+        };
+        assert!(
+            message.contains("没能删除") && message.contains("失败"),
+            "{message}"
+        );
     }
 
     #[test]
@@ -2502,7 +2570,11 @@ mod tests {
             matches!(outcome, OpOutcome::Failed(_)),
             "应失败，实际 {outcome:?}"
         );
-        assert_eq!(fs::read_to_string(&src).unwrap(), "new-data", "源文件不能丢");
+        assert_eq!(
+            fs::read_to_string(&src).unwrap(),
+            "new-data",
+            "源文件不能丢"
+        );
         assert_eq!(fs::read_to_string(&target).unwrap(), "old-data");
     }
 
@@ -2530,10 +2602,7 @@ mod tests {
             assert_eq!(outcome, OpOutcome::Cancelled);
             assert_all_present(
                 &[&src, &dst],
-                &[
-                    "conflict-source".to_string(),
-                    "conflict-target".to_string(),
-                ],
+                &["conflict-source".to_string(), "conflict-target".to_string()],
             );
         }
 
@@ -2638,7 +2707,10 @@ mod tests {
             );
             CROSS_VOLUME.set(false);
             fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o755)).unwrap();
-            assert_all_present(&[&src, &dst.join("folder")], &["deletion-content".to_string()]);
+            assert_all_present(
+                &[&src, &dst.join("folder")],
+                &["deletion-content".to_string()],
+            );
         }
     }
 }
