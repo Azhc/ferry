@@ -49,6 +49,8 @@ final class FileListController: NSObject {
     /// 拖入文件后的回调：(源路径, 目标目录, 是否复制)。
     private var onDropFiles: (([String], String, Bool) -> Void)?
     /// 监听标签变化，刷新可见行的色点。
+    /// 一次拖放里源目录的路径（`fileExists` 是磁盘访问：每次拖放只算一次，按拖放会话缓存）。
+    private var dragSourceDirsCache: (sequence: Int, dirs: [String])?
     private var tagObserver: NSObjectProtocol?
     private var clipboardObserver: NSObjectProtocol?
     private var iconObserver: NSObjectProtocol?
@@ -878,7 +880,7 @@ extension FileListController: NSTableViewDelegate {
             target = loader?.path ?? ""
         }
         // 不能把文件夹拖进它自己或它的子目录里。
-        if Self.dropWouldRecurse(info: info, target: target) {
+        if dropWouldRecurse(info: info, target: target) {
             return []
         }
         guard let entry = row >= 0 && row < tableView.numberOfRows ? loader?.row(at: row) : nil,
@@ -892,19 +894,30 @@ extension FileListController: NSTableViewDelegate {
         return .copy
     }
 
-    /// 拖入的源里是否有文件夹等于目标或包含目标（拖进自己里面会无限递归）。
-    private static func dropWouldRecurse(info: NSDraggingInfo, target: String) -> Bool {
+    private func dragSourceDirs(_ info: NSDraggingInfo) -> [String] {
+        if let cache = dragSourceDirsCache, cache.sequence == info.draggingSequenceNumber {
+            return cache.dirs
+        }
         let urls = info.draggingPasteboard.readObjects(
             forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]
         ) as? [URL] ?? []
-        let dest = URL(fileURLWithPath: target).standardizedFileURL.path
-        for url in urls {
+        let dirs: [String] = urls.compactMap { url in
             let source = url.standardizedFileURL.path
             var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: source, isDirectory: &isDir), isDir.boolValue else {
-                continue
-            }
+            guard FileManager.default.fileExists(atPath: source, isDirectory: &isDir),
+                  isDir.boolValue
+            else { return nil }
+            return source
+        }
+        dragSourceDirsCache = (info.draggingSequenceNumber, dirs)
+        return dirs
+    }
+
+    /// 拖入的源里是否有文件夹等于目标或包含目标（拖进自己里面会无限递归）。
+    private func dropWouldRecurse(info: NSDraggingInfo, target: String) -> Bool {
+        let dest = URL(fileURLWithPath: target).standardizedFileURL.path
+        for source in dragSourceDirs(info) {
             if dest == source || dest.hasPrefix(source + "/") {
                 return true
             }

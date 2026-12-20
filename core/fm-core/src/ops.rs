@@ -799,15 +799,15 @@ extern "C" fn copyfile_progress(
     _dst: *const libc::c_char,
     ctx: *mut libc::c_void,
 ) -> libc::c_int {
-    // what: 1=START 2=FINISH 3=ERR 4=PROGRESS 5=COPY_XATTR
-    // stage: 4=COPY_DATA 5=COPY_XATTR
-    const COPYFILE_PROGRESS: libc::c_int = 4;
+    // what：操作类型（COPYFILE_COPY_DATA=4，COPYFILE_COPY_XATTR=5）。
+    // stage：阶段（COPYFILE_START=1、FINISH=2、ERR=3、PROGRESS=4）。
     const COPYFILE_COPY_DATA: libc::c_int = 4;
+    const COPYFILE_PROGRESS: libc::c_int = 4;
     const COPYFILE_STATE_COPIED: u32 = 8;
     const COPYFILE_CONTINUE: libc::c_int = 0;
     const COPYFILE_QUIT: libc::c_int = 2;
 
-    if ctx.is_null() || what != COPYFILE_PROGRESS || stage != COPYFILE_COPY_DATA {
+    if ctx.is_null() || what != COPYFILE_COPY_DATA || stage != COPYFILE_PROGRESS {
         return COPYFILE_CONTINUE;
     }
     // SAFETY: 上下文由 copy_file_with_metadata 传入，生命周期覆盖整次 copyfile 调用。
@@ -942,17 +942,33 @@ fn remove_path(path: &Path) {
     }
 }
 
-/// `target` 是否等于 `source` 或在 `source` 之下（都先规范化）。
+/// 解析真实路径：尽量 `fs::canonicalize`（解析符号链接、统一大小写不敏感卷的写法）。
+///
+/// 目标还不存在时 canonicalize 它的父目录再把文件名拼回去；
+/// 连父目录都不行就退回词法规范化。
+fn resolved_path(path: &Path) -> PathBuf {
+    if let Ok(real) = fs::canonicalize(path) {
+        return real;
+    }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        if let Ok(real_parent) = fs::canonicalize(parent) {
+            return real_parent.join(name);
+        }
+    }
+    normalize_path(path)
+}
+
+/// `target` 是否等于 `source` 或在 `source` 之下（都先解析成真实路径）。
 fn is_same_or_inside(target: &Path, source: &Path) -> bool {
-    let target = normalize_path(target);
-    let source = normalize_path(source);
+    let target = resolved_path(target);
+    let source = resolved_path(source);
     target == source || target.starts_with(&source)
 }
 
 /// `target` 是否是 `source` 的上级目录（替换它会连源一起删掉）。
 fn is_ancestor_of_source(target: &Path, source: &Path) -> bool {
-    let target = normalize_path(target);
-    let source = normalize_path(source);
+    let target = resolved_path(target);
+    let source = resolved_path(source);
     target != source && source.starts_with(&target)
 }
 
@@ -2245,6 +2261,35 @@ mod tests {
     }
 
     /// 跨卷移动：删源失败时目标必须保留，并返回带警告的 PartiallyDone。
+    /// 通过符号链接路径复制进自身：canonicalize 后能认出是同一个目录。
+    #[test]
+    fn copy_through_symlink_into_itself_is_rejected() {
+        let dir = tmp();
+        let real = dir.path().join("real");
+        let src = real.join("a");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("data.txt"), b"keep").unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        // destination 是符号链接 → 实际是 real；复制 a 进去 = 复制到 a 里面。
+        let rec = Recorder::new(ConflictChoice::Replace);
+        let outcome = TaskRunner::new().run(
+            &OpTask::Copy {
+                sources: vec![src.clone()],
+                destination: link.clone(),
+            },
+            &rec,
+        );
+        match outcome {
+            OpOutcome::Failed(message) => {
+                assert!(message.contains("它自己"), "错误信息应说明原因：{message}")
+            }
+            other => panic!("应拒绝，实际 {other:?}"),
+        }
+        assert!(src.join("data.txt").exists());
+    }
+
     #[test]
     fn move_cross_volume_delete_source_failure_keeps_target() {
         use std::os::unix::fs::PermissionsExt;
