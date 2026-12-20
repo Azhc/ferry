@@ -42,17 +42,17 @@ struct FerryApp: App {
                     .keyboardShortcut("a", modifiers: .command)
             }
             CommandMenu("显示") {
-                Button(ViewSettings.shared.showHidden ? "隐藏隐藏文件" : "显示隐藏文件") {
-                    ViewSettings.shared.showHidden.toggle()
+                Button(AppSettings.shared.showHidden ? "隐藏隐藏文件" : "显示隐藏文件") {
+                    AppSettings.shared.showHidden.toggle()
                 }
                 .keyboardShortcut(".", modifiers: [.command, .shift])
-                Button(ViewSettings.shared.showPreview ? "隐藏预览窗格" : "显示预览窗格") {
-                    ViewSettings.shared.showPreview.toggle()
+                Button(AppSettings.shared.showPreview ? "隐藏预览窗格" : "显示预览窗格") {
+                    AppSettings.shared.showPreview.toggle()
                 }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
                 Divider()
-                Button(ViewSettings.shared.iconView ? "使用列表视图" : "使用图标视图") {
-                    ViewSettings.shared.iconView.toggle()
+                Button(AppSettings.shared.iconView ? "使用列表视图" : "使用图标视图") {
+                    AppSettings.shared.iconView.toggle()
                 }
                 .keyboardShortcut("1", modifiers: [.command, .option])
                 Button("取消计算文件夹大小") { FolderSizeStore.shared.cancel() }

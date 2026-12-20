@@ -19,6 +19,7 @@ final class TabStore: ObservableObject {
     private static let selectedKey = "FerrySelectedTab"
     /// 转发每个标签 BrowserState 的变化，标签栏标题才能跟着刷新。
     private var cancellables: [UUID: AnyCancellable] = [:]
+    private var settingsSubscription: AnyCancellable?
 
     init(initialPath: String, ignoreSaved: Bool = false) {
         if ignoreSaved {
@@ -28,6 +29,9 @@ final class TabStore: ObservableObject {
             selectedID = tab.id
         } else {
             restore(fallbackPath: initialPath)
+        }
+        settingsSubscription = AppSettings.shared.$showHidden.sink { [weak self] show in
+            self?.tabs.forEach { $0.loader.setShowHidden(show) }
         }
     }
 
@@ -93,6 +97,7 @@ final class TabStore: ObservableObject {
 
     /// 把某个标签的路径变化转发给 TabStore，让标签栏跟着更新。
     private func observe(_ tab: Tab) {
+        tab.loader.setShowHidden(AppSettings.shared.showHidden)
         cancellables[tab.id] = tab.browser.objectWillChange.sink { [weak self] _ in
             guard let self else { return }
             self.objectWillChange.send()

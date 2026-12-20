@@ -243,7 +243,7 @@ struct TabContentView: View {
     @ObservedObject var loader: DirectoryLoader
     @Binding var isEditingPath: Bool
     @StateObject private var operations = OperationCenter.shared
-    @ObservedObject private var settings = ViewSettings.shared
+    @ObservedObject private var settings = AppSettings.shared
     @State private var goneNotice: String?
     @StateObject private var batchCoordinator = BatchRenameCoordinator.shared
     /// 选中项的路径，供右侧预览窗格使用。
@@ -261,13 +261,11 @@ struct TabContentView: View {
         .onAppear {
             prepareFolderSizes()
             loadIfNeeded()
-            loader.setShowHidden(settings.showHidden)
         }
         .onChange(of: browser.generation) { _, _ in
             prepareFolderSizes()
             loadIfNeeded()
         }
-        .onChange(of: settings.showHidden) { _, show in loader.setShowHidden(show) }
         .onChange(of: loader.path) { _, _ in selectedPath = nil }
         .onChange(of: loader.directoryGone) { _, gone in
             guard gone else { return }
