@@ -1,5 +1,6 @@
 import AppKit
 import Quartz
+import UniformTypeIdentifiers
 import SwiftUI
 
 /// 文件列表的 AppKit 实现：NSTableView 详细信息视图。
@@ -74,9 +75,9 @@ final class FileListController: NSObject {
 
     private static let columns: [(id: String, title: String, width: CGFloat)] = [
         ("name", "名称", 320),
-        ("modified", "修改日期", 160),
-        ("kind", "类型", 100),
-        ("size", "大小", 90),
+        ("modified", "修改日期", 150),
+        ("kind", "类型", 120),
+        ("size", "大小", 80),
     ]
 
     override init() {
@@ -125,12 +126,21 @@ final class FileListController: NSObject {
         }
     }
 
+    @objc private func toggleColumn(_ sender: NSMenuItem) {
+        guard let column = sender.representedObject as? NSTableColumn, column.identifier.rawValue != "name" else { return }
+        column.isHidden.toggle()
+        sender.state = column.isHidden ? .off : .on
+        tableView.sizeToFit()
+    }
+
     private func setupTable() {
         for spec in Self.columns {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(spec.id))
             column.title = spec.title
             column.width = spec.width
-            column.minWidth = 60
+            column.minWidth = spec.id == "name" ? 116 : 60
+            column.resizingMask = spec.id == "name" ? [.userResizingMask, .autoresizingMask] : .userResizingMask
+            if spec.id == "size" { column.headerCell.alignment = .right }
             column.sortDescriptorPrototype = NSSortDescriptor(
                 key: spec.id, ascending: true
             )
@@ -148,7 +158,7 @@ final class FileListController: NSObject {
         tableView.allowsColumnReordering = true
         tableView.allowsColumnResizing = true
         tableView.style = .inset
-        tableView.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        tableView.columnAutoresizingStyle = .reverseSequentialColumnAutoresizingStyle
         tableView.target = self
         tableView.doubleAction = #selector(handleDoubleClick)
         tableView.menu = makeContextMenu()
@@ -160,8 +170,18 @@ final class FileListController: NSObject {
         scrollView.borderType = .noBorder
 
         // 恢复上次的列宽与排序列。
-        tableView.autosaveName = "FerryFileList"
+        tableView.autosaveName = "FerryFileList2"
         tableView.autosaveTableColumns = true
+        let menu = NSMenu()
+        for column in tableView.tableColumns {
+            let item = menu.addItem(withTitle: column.title, action: #selector(toggleColumn(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = column
+            item.state = column.isHidden ? .off : .on
+            item.isEnabled = column.identifier.rawValue != "name"
+        }
+        menu.autoenablesItems = false
+        tableView.headerView?.menu = menu
 
         tableView.keyHandler = { [weak self] event in
             self?.handleKey(event) ?? false
@@ -543,7 +563,7 @@ final class FileListController: NSObject {
         let alert = NSAlert()
         alert.messageText = entry.name
         var lines: [String] = []
-        lines.append("种类：" + Self.kindLabel(entry.kind))
+        lines.append("种类：" + Self.kindLabel(entry))
         lines.append("位置：" + (entry.path as NSString).deletingLastPathComponent)
         if let size = entry.size {
             lines.append("大小：" + Self.formatSize(size) + "（\(size) 字节）")
@@ -823,6 +843,10 @@ extension FileListController: NSTableViewDelegate {
         switch identifier.rawValue {
         case "name":
             cell.textField?.stringValue = entry.displayName
+            if let cloud = cell.subviews.first(where: { $0.identifier?.rawValue == "cloudIcon" }) {
+                cloud.isHidden = !entry.isDataless
+                cloud.constraints.first { $0.firstAttribute == .width }?.constant = entry.isDataless ? 14 : 0
+            }
             let iconSide = AppSettings.shared.rowHeight - 8
             cell.imageView?.constraints.filter { $0.firstAttribute == .width || $0.firstAttribute == .height }
                 .forEach { $0.constant = iconSide }
@@ -840,7 +864,7 @@ extension FileListController: NSTableViewDelegate {
         case "modified":
             cell.textField?.stringValue = Self.formatDate(entry.modifiedMs)
         case "kind":
-            cell.textField?.stringValue = Self.kindLabel(entry.kind)
+            cell.textField?.stringValue = Self.kindLabel(entry)
         case "size":
             cell.textField?.stringValue = sizeText(for: entry)
             cell.textField?.alignment = .right
@@ -1090,8 +1114,16 @@ extension FileListController: NSTableViewDelegate {
                                   countStyle: AppSettings.shared.sizeUnit == .binary ? .binary : .file)
     }
 
-    static func kindLabel(_ kind: FfiEntryKind) -> String {
-        switch kind {
+    private static var typeNames: [String: String] = [:]
+    static func kindLabel(_ row: FileRow) -> String {
+        let ext = (row.name as NSString).pathExtension.lowercased()
+        if !ext.isEmpty && (row.kind == .file || row.kind == .package) {
+            if let cached = typeNames[ext] { return cached }
+            let name = UTType(filenameExtension: ext)?.localizedDescription ?? "\(ext.uppercased()) 文件"
+            typeNames[ext] = name
+            return name
+        }
+        switch row.kind {
         case .file: return "文件"
         case .dir: return "文件夹"
         case .symlink: return "符号链接"
