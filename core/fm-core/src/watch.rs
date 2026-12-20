@@ -283,7 +283,10 @@ mod tests {
     #[test]
     fn ignores_nested_paths() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().to_path_buf();
+        let dir = tmp.path().join("alias");
+        let real = tmp.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &dir).unwrap();
         std::fs::create_dir(dir.join("sub")).unwrap();
         let (tx, rx) = channel();
         let _watcher = watch_directory(&dir, move |event| {
@@ -293,13 +296,22 @@ mod tests {
         std::thread::sleep(Duration::from_millis(600));
 
         std::fs::write(dir.join("sub").join("deep.txt"), b"x").unwrap();
+        std::fs::write(dir.join("sibling.txt"), b"x").unwrap();
 
-        let paths = wait_for_paths(&rx, Duration::from_secs(2));
-        assert!(
-            paths.map(|p| p.iter().all(|path| path.parent() == Some(&dir)))
-                .unwrap_or(true),
-            "不应汇报子目录里的路径"
-        );
+        // FSEvents 返回规范路径。允许 sub 自身的变更，但不应收到 sub/deep.txt。
+        let root = std::fs::canonicalize(&dir).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let paths = wait_for_paths(&rx, remaining).expect("应收到直接子项的事件");
+            assert!(
+                paths.iter().all(|path| path.parent() == Some(&root)),
+                "不应汇报子目录里的路径：{paths:?}，监听目录 {root:?}"
+            );
+            if paths.contains(&root.join("sibling.txt")) {
+                break;
+            }
+        }
     }
 
 
