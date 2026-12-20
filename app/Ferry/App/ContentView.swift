@@ -236,9 +236,8 @@ struct TabContentView: View {
             content
             ProgressPanel(center: operations)
             if settings.showStatusBar {
-                Divider()
-                Text("\(loader.rowCount) 项").font(.caption).foregroundStyle(.secondary)
-                    .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
+                StatusBar(count: loader.rowCount, selection: selection, path: browser.currentPath,
+                          sizes: FolderSizeStore.shared.sizes)
             }
         }
         .navigationTitle((browser.currentPath as NSString).lastPathComponent)
@@ -386,5 +385,44 @@ struct TabContentView: View {
     /// 操作完成后重新读当前目录（阶段 5 会换成增量更新）。
     private func reloadAfterOperation() {
         loader.open(path: browser.currentPath)
+    }
+}
+
+/// 底部状态栏：项数、选中汇总与当前卷可用空间。
+struct StatusBar: View {
+    let count: Int
+    let selection: [FileRow]
+    let path: String
+    let sizes: [String: UInt64]
+    @State private var available: Int64?
+
+    private var selectionText: String {
+        guard !selection.isEmpty else { return "\(count) 项" }
+        let known = selection.compactMap { row in
+            row.size ?? sizes[row.path]
+        }
+        let summary = known.count == selection.count ? "，\(FileListController.formatSize(known.reduce(0, +)))" : ""
+        return "已选 \(selection.count) 项，共 \(count) 项\(summary)"
+    }
+
+    var body: some View {
+        Divider()
+        HStack {
+            Text(selectionText)
+            Spacer()
+            if let available { Text("可用 \(FileListController.formatSize(UInt64(max(0, available))))") }
+        }
+        .font(.caption).foregroundStyle(.secondary)
+        .padding(.horizontal, 12).frame(height: 22)
+        .task(id: path) {
+            available = nil
+            let path = path
+            let value = await Task.detached(priority: .utility) { () -> Int64? in
+                var url = URL(fileURLWithPath: path)
+                while url.path != "/" && !FileManager.default.fileExists(atPath: url.path) { url.deleteLastPathComponent() }
+                return (try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage)
+            }.value
+            if !Task.isCancelled { available = value }
+        }
     }
 }
