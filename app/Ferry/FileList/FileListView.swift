@@ -86,7 +86,11 @@ final class FileListController: NSObject {
             forName: Clipboard.didChange, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.reloadVisibleRows()
+                guard let self else { return }
+                let cut = Clipboard.shared.cutPaths
+                self.tableView.enumerateAvailableRowViews { view, row in
+                    view.alphaValue = self.loader?.row(at: row).map { cut.contains($0.path) } == true ? 0.5 : 1
+                }
             }
         }
         FileListRegistry.shared.register(self)
@@ -1267,20 +1271,18 @@ struct FileListView: NSViewRepresentable {
 
     /// 粘贴。`forceMove` 为真表示 ⌘⌥V（无论剪贴板是复制还是剪切都移动）。
     private func paste(forceMove: Bool = false) {
-        let targets = Clipboard.shared.pasteboardPaths()
-        NSLog("Ferry paste: clipboard=%d cut=%@ forceMove=%@ dest=%@",
-              targets.count, Clipboard.shared.isCut ? "y" : "n",
-              forceMove ? "y" : "n", browser.currentPath)
+        let clipboard = Clipboard.shared
+        let targets = clipboard.pasteboardPaths()
         guard !targets.isEmpty else { return }
         let destination = browser.currentPath
-        let moving = forceMove || Clipboard.shared.isCut
-        if moving {
-            // 等移动任务成功（Done）再清空剪贴板；失败或取消就保留，方便再粘贴一次。
+        if forceMove || clipboard.isCut {
+            let originalWrite = clipboard.writeChangeCount
             operations.move(targets, to: destination) { outcome in
+                // 等待期间用户可能又在 Ferry 里复制或剪切了其他文件。
+                guard let originalWrite, originalWrite == clipboard.writeChangeCount else { return }
                 switch outcome {
                 case .done, .partiallyDone:
-                    // 部分完成（目标已就位、仅原位置残留）也算移动成功。
-                    Clipboard.shared.clear()
+                    clipboard.clear()
                 default:
                     break
                 }
