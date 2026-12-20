@@ -186,7 +186,8 @@ final class IconGridController: NSObject {
     func perform(_ action: AppSettings.FileKey) {
         let rows = selectedRows
         guard let first = rows.first, let window = collectionView.window, let loader else { return }
-        let deletion = FileDeletion { loader.open(path: loader.path) }
+        // 删除后靠 FSEvents 增量刷新，不再整目录重开（和列表视图一致）。
+        let deletion = FileDeletion { }
         switch action {
         case .open: (first.kind == .dir ? onEnterFolder : onOpenFile)?(first.path)
         case .rename:

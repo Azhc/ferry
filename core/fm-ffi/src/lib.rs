@@ -131,6 +131,7 @@ struct ViewRequest {
     column: SortColumn,
     ascending: bool,
     filter: String,
+    folders_first: bool,
 }
 
 /// 一个打开的目录。内部用读写锁保护模型。
@@ -160,6 +161,7 @@ impl DirectoryHandle {
             column: model.sort_column(),
             ascending: model.ascending(),
             filter: model.filter().to_owned(),
+            folders_first: model.folders_first(),
         };
         DirectoryHandle {
             requested: Arc::new(Mutex::new(requested)),
@@ -194,10 +196,12 @@ impl DirectoryHandle {
                 column,
                 ascending,
                 filter,
+                folders_first,
             } = request;
             let (view, generation) = {
                 let Ok(model) = inner.read() else { return };
-                model.compute_view(column, ascending, &filter)
+                // 算视图前先按最新请求设置文件夹优先，避免旧值参与排序。
+                model.compute_view_with(column, ascending, &filter, folders_first)
             };
             let (total, version) = {
                 let Ok(mut model) = inner.write() else { return };
@@ -206,6 +210,7 @@ impl DirectoryHandle {
                     return;
                 }
                 model.set_filter_text(&filter);
+                model.set_folders_first_silent(folders_first);
                 model.install_view(view, column, ascending, generation);
                 (
                     model.len() as u64,
@@ -293,17 +298,12 @@ impl DirectoryHandle {
         });
     }
 
-    /// 与隐藏项切换一样改变整个视图，使用现有的版本回调通知所有调用方。
+    /// 和 sort / set_filter 一样走 `request_view`：带请求序号、后台线程算视图。
+    ///
+    /// 之前这里在主线程直接持写锁重排，10 万行时会卡住界面，
+    /// 也会和正在后台计算的排序结果打架。
     pub fn set_folders_first(&self, on: bool) {
-        let (total, version) = {
-            let Ok(mut model) = self.inner.write() else { return };
-            model.set_folders_first(on);
-            (model.len() as u64, self.bump_version())
-        };
-        let observer = self.observer.lock().ok().and_then(|slot| slot.clone());
-        if let Some(observer) = observer {
-            observer.on_view_changed(total, version);
-        }
+        self.request_view(|request| request.folders_first = on);
     }
 
     /// 是否显示隐藏文件。
@@ -1487,6 +1487,34 @@ mod tests {
         assert_eq!(rec.last_total.load(Ordering::SeqCst), 2);
         let rows = handle.rows(0, 3);
         assert_eq!((&*rows[0].name, &*rows[1].name), ("a2", "a1"));
+    }
+
+    /// 后台排序请求还在算时切换「文件夹在前」，最终装的必须是切换后的顺序。
+    #[test]
+    fn folders_first_switch_wins_over_inflight_sort() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.txt", "b.txt"] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        std::fs::create_dir(dir.path().join("z-dir")).unwrap();
+        let rec = Arc::new(Recorder::default());
+        let handle = DirectoryHandle::new(
+            dir.path().to_string_lossy().into_owned(),
+            DirectoryModel::new(fm_core::list_dir_all(dir.path()).unwrap()),
+        );
+        *handle.observer.lock().unwrap() = Some(rec.clone());
+        // 挡住后台安装，保证排序请求与切换都已提交。
+        let guard = handle.inner.write().unwrap();
+        handle.sort(FfiSortColumn::Name, true);
+        handle.set_folders_first(false);
+        drop(guard);
+        assert!(
+            wait_until(|| rec.view_changes.load(Ordering::SeqCst) >= 1),
+            "等不到视图安装完成"
+        );
+        let rows: Vec<String> = handle.rows(0, 3).into_iter().map(|row| row.name).collect();
+        assert_eq!(rows, ["a.txt", "b.txt", "z-dir"], "应使用切换后的混排顺序");
+        assert!(!handle.read_model().unwrap().folders_first());
     }
 
     #[test]

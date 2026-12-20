@@ -72,6 +72,11 @@ impl Default for DirectoryModel {
 impl DirectoryModel {
     pub fn folders_first(&self) -> bool { self.folders_first }
 
+    /// 只改标志，不重建视图（调用方已经按新标志算好视图）。
+    pub fn set_folders_first_silent(&mut self, on: bool) {
+        self.folders_first = on;
+    }
+
     pub fn set_folders_first(&mut self, on: bool) {
         if self.folders_first != on {
             self.folders_first = on;
@@ -384,6 +389,20 @@ impl DirectoryModel {
         ascending: bool,
         filter: &str,
     ) -> (Vec<usize>, u64) {
+        self.compute_view_with(column, ascending, filter, self.folders_first)
+    }
+
+    /// 同 [`Self::compute_view`]，但文件夹优先用调用方给的值。
+    ///
+    /// 后台排序线程在算视图时，`folders_first` 可能刚被切换：
+    /// 用它而不是 self 里的旧值，保证装回去的是最新设置。
+    pub fn compute_view_with(
+        &self,
+        column: SortColumn,
+        ascending: bool,
+        filter: &str,
+        folders_first: bool,
+    ) -> (Vec<usize>, u64) {
         let filter_lower = filter.to_lowercase();
         let show_hidden = self.show_hidden;
         let parallel = self.entries.len() >= PARALLEL_THRESHOLD;
@@ -410,7 +429,7 @@ impl DirectoryModel {
 
         let descending = !ascending;
         let compare = |&a: &usize, &b: &usize| {
-            if self.folders_first {
+            if folders_first {
                 let priority = entries[b].kind.is_folder_for_sort().cmp(&entries[a].kind.is_folder_for_sort());
                 if priority != Ordering::Equal { return priority; }
             }

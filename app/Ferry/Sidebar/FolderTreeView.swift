@@ -19,6 +19,7 @@ final class FolderNames: ObservableObject {
                 cache[path] = display
             }
         }
+        // 只有根目录用固定名；其余先显示末段，后台取到系统显示名后再刷新。
         return path == "/" ? "启动磁盘" : (path as NSString).lastPathComponent
     }
 }
@@ -42,12 +43,16 @@ private final class Branch: NSObject {
     let symbol: String
     let path: String?
     let folder: Bool
+    /// 系统卷图标（外接盘、磁盘映像）；为空时用 SF Symbol。
+    let image: NSImage?
     var children: [Branch]?
-    init(_ title: String, symbol: String = "folder", path: String? = nil, folder: Bool = false, children: [Branch]? = nil) {
+    init(_ title: String, symbol: String = "folder", path: String? = nil, folder: Bool = false,
+         image: NSImage? = nil, children: [Branch]? = nil) {
         self.title = title
         self.symbol = symbol
         self.path = path
         self.folder = folder
+        self.image = image
         self.children = children
     }
 }
@@ -63,7 +68,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     private var target = ""
     private var follow = true
     private var hidden = false
-    private var config: [SidebarItem] = []
+    private var config: [String] = []
     private var showTree = false
     private var syncing = false
     private var generation = 0
@@ -88,8 +93,8 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
         scroll.drawsBackground = false
     }
 
-    func update(_ browser: BrowserState, favorites: [SidebarItem], locations: [SidebarItem], settings: AppSettings) {
-        let next = favorites + locations
+    func update(_ browser: BrowserState, favorites: [SidebarItem], locations: [VolumeItem], settings: AppSettings) {
+        let next = (favorites.map { "\($0.path)|\($0.title)" } + locations.map { "\($0.path)|\($0.title)" })
         let rebuild = groups.isEmpty || config != next || hidden != settings.showHidden || showTree != settings.sidebarShowTree
         guard rebuild || self.browser !== browser || target != browser.currentPath || follow != settings.treeAutoReveal else { return }
         self.browser = browser
@@ -104,10 +109,18 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
             showTree = settings.sidebarShowTree
             groups = []
             shortcuts = []
-            for (title, items) in [("个人收藏", favorites), ("位置", locations)] where !items.isEmpty {
-                let nodes = items.map { Branch($0.title, symbol: $0.systemImage, path: $0.path) }
+            if !favorites.isEmpty {
+                let nodes = favorites.map { Branch($0.title, symbol: $0.systemImage, path: $0.path) }
                 shortcuts += nodes
-                groups.append(Branch(title, children: nodes))
+                groups.append(Branch("个人收藏", children: nodes))
+            }
+            if !locations.isEmpty {
+                // 卷用系统图标（后台取好的 NSImage），和 Finder 边栏一致。
+                let nodes = locations.map {
+                    Branch($0.title, symbol: $0.systemImage, path: $0.path, image: $0.icon)
+                }
+                shortcuts += nodes
+                groups.append(Branch("位置", children: nodes))
             }
             roots = showTree ? [Branch("个人目录", path: NSHomeDirectory(), folder: true), Branch("启动磁盘", path: "/", folder: true)] : []
             if showTree { groups.append(Branch("文件夹", children: roots)) }
@@ -191,8 +204,13 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
             field.textColor = .secondaryLabelColor
             return field
         }
-        let image = NSImageView(image: NSImage(systemSymbolName: node.symbol, accessibilityDescription: node.title) ?? NSImage())
-        image.contentTintColor = .controlAccentColor
+        let icon = node.image ?? NSImage(systemSymbolName: node.symbol, accessibilityDescription: node.title) ?? NSImage()
+        let image = NSImageView(image: icon)
+        if node.image == nil { image.contentTintColor = .controlAccentColor }
+        image.imageScaling = .scaleProportionallyDown
+        image.translatesAutoresizingMaskIntoConstraints = false
+        image.widthAnchor.constraint(equalToConstant: 16).isActive = true
+        image.heightAnchor.constraint(equalToConstant: 16).isActive = true
         image.setContentHuggingPriority(.required, for: .horizontal)
         let row = NSStackView(views: [image, field])
         row.spacing = 6
@@ -212,9 +230,19 @@ private func childFolders(_ path: String, hidden: Bool) -> [String] {
     return paths
 }
 
+/// 一个挂载的卷：路径、显示名与系统给的卷图标。
+struct VolumeItem: Identifiable, Equatable {
+    let path: String
+    let title: String
+    let icon: NSImage?
+    var id: String { path }
+    var systemImage: String { path == "/" ? "internaldrive" : "externaldrive" }
+    static func == (a: VolumeItem, b: VolumeItem) -> Bool { a.path == b.path && a.title == b.title }
+}
+
 @MainActor
 final class MountedVolumes: ObservableObject {
-    @Published private(set) var items: [SidebarItem] = []
+    @Published private(set) var items: [VolumeItem] = []
     private var loading: Task<Void, Never>?
 
     init() {
@@ -228,16 +256,19 @@ final class MountedVolumes: ObservableObject {
     @objc private func refresh() {
         loading?.cancel()
         loading = Task { [weak self] in
-            let result = await Task.detached(priority: .utility) { () -> [SidebarItem] in
+            let result = await Task.detached(priority: .utility) { () -> [VolumeItem] in
                 let keys: Set<URLResourceKey> = [.volumeNameKey, .volumeIsInternalKey, .volumeIsLocalKey, .volumeIsRemovableKey]
                 let urls = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: Array(keys), options: .skipHiddenVolumes) ?? []
-                return urls.compactMap { url in
+                return urls.compactMap { url -> VolumeItem? in
                     let values = try? url.resourceValues(forKeys: keys)
                     let network = values?.volumeIsLocal == false
                     guard url.path == "/" || network || values?.volumeIsInternal == false || values?.volumeIsRemovable == true else { return nil }
-                    let icon = url.path == "/" ? "internaldrive" : (network ? "network" : "externaldrive")
-                    return SidebarItem(id: url.path, title: values?.volumeName ?? url.lastPathComponent,
-                                       systemImage: icon, path: url.path)
+                    // 外接盘和磁盘映像用系统给的卷图标（和 Finder 边栏一致），
+                    // 读图标是磁盘访问，所以也在这个后台任务里做。
+                    let image = NSWorkspace.shared.icon(forFile: url.path)
+                    return VolumeItem(path: url.path,
+                                      title: values?.volumeName ?? url.lastPathComponent,
+                                      icon: image)
                 }
             }.value
             if !Task.isCancelled { self?.items = result }
