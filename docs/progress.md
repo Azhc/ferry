@@ -138,4 +138,5 @@ xcodebuild -project app/Ferry.xcodeproj -scheme Ferry build
 - App 图标：`app/Ferry/Resources/ferry-icon-1024.png` + `Assets.xcassets/AppIcon.appiconset`（10 个尺寸），pbxproj 注册 Resources 构建阶段并设 `ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon`。构建产物有 `AppIcon.icns` 与 `Assets.car`，`CFBundleIconName = AppIcon`。
 - `set_folders_first` 改走 `request_view`（带请求序号、后台线程算视图），新增测试 `folders_first_switch_wins_over_inflight_sort`。`IconGridView.perform` 删除后不再整目录重开。侧栏「位置」的卷改用 `NSWorkspace.shared.icon(forFile:)` 系统图标（后台取），根卷固定显示「启动磁盘」。
 - 图标实拍：`build/release/Ferry.app`（由 `scripts/release.sh` 打出的 13 MB DMG 中）显示为渡轮图标；Dock 与访达 `release` 目录已截图（`testdata/screenshots/round5-dock图标.png`、`round5-访达图标.png`）。首次用 Release 版访问「桌面」时系统会弹一次 TCC 授权询问，这是 ad-hoc 新签名触发的正常行为。
+- 侧栏「位置」实拍（`testdata/screenshots/docs5vol-list-light.png`）：「启动磁盘」用系统卷图标，临时挂载的 BetterDisplay 卷有自己的图标，文字与图标对齐。
 - 公开截图：在 `/tmp/FerryDemo`（`testdata/demo` 的副本）下重拍并替换 `docs/images/{list,icons,preview}.png`。面包屑第一级固定「启动磁盘」，侧栏只留「启动磁盘」，不出现电脑名、用户名或无关磁盘映像。浅色、深色各检查一遍（`docs5-{list,icons,preview}-{light,dark}.png`）。
