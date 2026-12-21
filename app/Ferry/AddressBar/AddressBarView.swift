@@ -12,6 +12,7 @@ struct AddressBarView: View {
     @State private var completions: [String] = []
     @State private var completionIndex: Int = -1
     @FocusState private var focused: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     private var components: [(name: String, path: String)] {
         Self.breadcrumbs(for: browser.currentPath).map { (names.name($0.path), $0.path) }
@@ -89,9 +90,14 @@ struct AddressBarView: View {
     }
 
     /// 面包屑和输入框共用一套底色与描边，两态切换时不出现色差。
+    /// 深色下工具栏是浅一档的玻璃材质，controlBackgroundColor 比它暗，
+    /// 会像一个黑框；改用和工具栏按钮相近的微弱提亮。
     private func fieldChrome(error: Bool = false) -> some View {
-        RoundedRectangle(cornerRadius: 5)
-            .fill(Color(nsColor: .controlBackgroundColor))
+        let fill: Color = colorScheme == .dark
+            ? Color.white.opacity(0.04)
+            : Color(nsColor: .controlBackgroundColor)
+        return RoundedRectangle(cornerRadius: 5)
+            .fill(fill)
             .overlay(
                 RoundedRectangle(cornerRadius: 5)
                     .stroke(error ? Color.red : Color(nsColor: .separatorColor), lineWidth: 1)

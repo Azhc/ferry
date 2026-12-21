@@ -143,3 +143,4 @@ xcodebuild -project app/Ferry.xcodeproj -scheme Ferry build
 
 - 图标换稿：根目录的 `Ferry-AppIcon.zip`（蓝底黄文件夹 + 白色波浪，10 个尺寸）替换 `Assets.xcassets/AppIcon.appiconset` 与 `Resources/ferry-icon-1024.png`，zip 从仓库移除。`xcodebuild` 后产物 `AppIcon.icns` 含新图。
 - 样式细节：侧栏文件夹树的展开三角原本比图标和文字高约 7pt（16pt 行高样式差异），`FolderOutlineView` 覆写 `frameOfOutlineCell(atRow:)` 把三角垂直对齐到行中心（离屏实测三角与图标中心同一像素 705/769/833）。地址栏面包屑与编辑输入框共用 `fieldChrome()`（同一底色 + 1px 描边），深色与浅色两种外观在两种状态下像素一致；错误时描边变红。
+- 地址栏深色底色：工具栏玻璃比 controlBackgroundColor 亮，地址栏原来比工具栏暗一截；深色下改用 `Color.white.opacity(0.04)`（与工具栏按钮同亮的微弱提亮），浅色仍用 controlBackgroundColor；面包屑与输入态仍是同一 `fieldChrome`（虚拟屏实测底色 54、工具栏 46、编辑态一致）。
