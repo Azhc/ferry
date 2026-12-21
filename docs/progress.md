@@ -140,3 +140,6 @@ xcodebuild -project app/Ferry.xcodeproj -scheme Ferry build
 - 图标实拍：`build/release/Ferry.app`（由 `scripts/release.sh` 打出的 13 MB DMG 中）显示为渡轮图标；Dock 与访达 `release` 目录已截图（`testdata/screenshots/round5-dock图标.png`、`round5-访达图标.png`）。首次用 Release 版访问「桌面」时系统会弹一次 TCC 授权询问，这是 ad-hoc 新签名触发的正常行为。
 - 侧栏「位置」实拍（`testdata/screenshots/docs5vol-list-light.png`）：「启动磁盘」用系统卷图标，临时挂载的 BetterDisplay 卷有自己的图标，文字与图标对齐。
 - 公开截图：在 `/tmp/FerryDemo`（`testdata/demo` 的副本）下重拍并替换 `docs/images/{list,icons,preview}.png`。面包屑第一级固定「启动磁盘」，侧栏只留「启动磁盘」，不出现电脑名、用户名或无关磁盘映像。浅色、深色各检查一遍（`docs5-{list,icons,preview}-{light,dark}.png`）。
+
+- 图标换稿：根目录的 `Ferry-AppIcon.zip`（蓝底黄文件夹 + 白色波浪，10 个尺寸）替换 `Assets.xcassets/AppIcon.appiconset` 与 `Resources/ferry-icon-1024.png`，zip 从仓库移除。`xcodebuild` 后产物 `AppIcon.icns` 含新图。
+- 样式细节：侧栏文件夹树的展开三角原本比图标和文字高约 7pt（16pt 行高样式差异），`FolderOutlineView` 覆写 `frameOfOutlineCell(atRow:)` 把三角垂直对齐到行中心（离屏实测三角与图标中心同一像素 705/769/833）。地址栏面包屑与编辑输入框共用 `fieldChrome()`（同一底色 + 1px 描边），深色与浅色两种外观在两种状态下像素一致；错误时描边变红。

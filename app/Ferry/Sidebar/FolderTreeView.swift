@@ -59,10 +59,20 @@ private final class Branch: NSObject {
     }
 }
 
+/// 源列表样式把展开三角画在行顶部，比居中排列的图标和文字高约 7pt；这里把它挪到行中心。
+private final class FolderOutlineView: NSOutlineView {
+    override func frameOfOutlineCell(atRow row: Int) -> NSRect {
+        var frame = super.frameOfOutlineCell(atRow: row)
+        guard !frame.isEmpty else { return frame }
+        frame.origin.y += rect(ofRow: row).midY - frame.midY
+        return frame
+    }
+}
+
 @MainActor
 final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineViewDelegate {
     let scroll = NSScrollView()
-    private let outline = NSOutlineView()
+    private let outline = FolderOutlineView()
     private var groups: [Branch] = []
     private var shortcuts: [Branch] = []
     private var roots: [Branch] = []

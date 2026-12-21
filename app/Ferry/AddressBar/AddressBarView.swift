@@ -85,10 +85,17 @@ struct AddressBarView: View {
         }
         .padding(.horizontal, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 5)
-                .fill(Color(nsColor: .controlBackgroundColor))
-        )
+        .background(fieldChrome())
+    }
+
+    /// 面包屑和输入框共用一套底色与描边，两态切换时不出现色差。
+    private func fieldChrome(error: Bool = false) -> some View {
+        RoundedRectangle(cornerRadius: 5)
+            .fill(Color(nsColor: .controlBackgroundColor))
+            .overlay(
+                RoundedRectangle(cornerRadius: 5)
+                    .stroke(error ? Color.red : Color(nsColor: .separatorColor), lineWidth: 1)
+            )
     }
 
     // MARK: - 输入框
@@ -121,9 +128,7 @@ struct AddressBarView: View {
             .padding(.horizontal, 6)
             .frame(height: 26)
             .textFieldStyle(.plain)
-            .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .controlBackgroundColor)))
-            .overlay(RoundedRectangle(cornerRadius: 5)
-                .stroke(errorText == nil ? Color(nsColor: .separatorColor) : Color.red, lineWidth: 1))
+            .background(fieldChrome(error: errorText != nil))
             .popover(isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } }),
                      arrowEdge: .bottom) {
                 if let errorText { Label(errorText, systemImage: "exclamationmark.triangle").padding(8) }
