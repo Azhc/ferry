@@ -84,6 +84,7 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     private var showTree = false
     private var syncing = false
     private var generation = 0
+    private var preferTree = false
 
     override init() {
         super.init()
@@ -146,24 +147,32 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     private func reveal() {
         syncing = true
         defer { syncing = false }
-        var match = shortcuts.first { $0.path == target }
-        if match == nil, var current = roots.first(where: { $0.path == "/" || target.hasPrefix(($0.path ?? "") + "/") || $0.path == target }) {
-            while let path = current.path, path != target {
-                if !outline.isItemExpanded(current) {
-                    guard follow && outline.row(forItem: current) >= 0 else { break }
-                    outline.expandItem(current)
-                }
-                if current.children == nil { load(current); break }
-                guard let child = current.children?.first(where: { $0.path == target || target.hasPrefix(($0.path ?? "") + "/") }) else { break }
-                current = child
-            }
-            if current.path == target { match = current }
-        }
+        let shortcut = shortcuts.first { $0.path == target }
+        var match: Branch?
+        // 用户点的是文件夹树里的节点就留在树里，别跳回「个人收藏」里同路径的快捷项（反之亦然）。
+        if preferTree, let node = treeMatch() { match = node }
+        else if let shortcut { match = shortcut }
+        else { match = treeMatch() }
         let row = match.map { outline.row(forItem: $0) } ?? -1
         if row >= 0 {
             outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
             outline.scrollRowToVisible(row)
         } else { outline.deselectAll(nil) }
+    }
+
+    /// 在「文件夹」树里找到目标路径的节点（必要时逐级展开）。
+    private func treeMatch() -> Branch? {
+        guard var current = roots.first(where: { $0.path == "/" || target.hasPrefix(($0.path ?? "") + "/") || $0.path == target }) else { return nil }
+        while let path = current.path, path != target {
+            if !outline.isItemExpanded(current) {
+                guard follow && outline.row(forItem: current) >= 0 else { break }
+                outline.expandItem(current)
+            }
+            if current.children == nil { load(current); break }
+            guard let child = current.children?.first(where: { $0.path == target || target.hasPrefix(($0.path ?? "") + "/") }) else { break }
+            current = child
+        }
+        return current.path == target ? current : nil
     }
 
     private func load(_ node: Branch) {
@@ -203,8 +212,9 @@ final class FolderTreeController: NSObject, NSOutlineViewDataSource, NSOutlineVi
     }
     @objc private func clicked() { navigate(outline.clickedRow) }
     private func navigate(_ row: Int) {
-        guard row >= 0, let node = outline.item(atRow: row) as? Branch, let path = node.path,
-              path != browser?.currentPath else { return }
+        guard row >= 0, let node = outline.item(atRow: row) as? Branch, let path = node.path else { return }
+        preferTree = node.folder
+        guard path != browser?.currentPath else { return }
         browser?.go(to: path)
     }
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {

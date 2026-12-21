@@ -144,3 +144,7 @@ xcodebuild -project app/Ferry.xcodeproj -scheme Ferry build
 - 图标换稿：根目录的 `Ferry-AppIcon.zip`（蓝底黄文件夹 + 白色波浪，10 个尺寸）替换 `Assets.xcassets/AppIcon.appiconset` 与 `Resources/ferry-icon-1024.png`，zip 从仓库移除。`xcodebuild` 后产物 `AppIcon.icns` 含新图。
 - 样式细节：侧栏文件夹树的展开三角原本比图标和文字高约 7pt（16pt 行高样式差异），`FolderOutlineView` 覆写 `frameOfOutlineCell(atRow:)` 把三角垂直对齐到行中心（离屏实测三角与图标中心同一像素 705/769/833）。地址栏面包屑与编辑输入框共用 `fieldChrome()`（同一底色 + 1px 描边），深色与浅色两种外观在两种状态下像素一致；错误时描边变红。
 - 地址栏深色底色：工具栏玻璃比 controlBackgroundColor 亮，地址栏原来比工具栏暗一截；深色下改用 `Color.white.opacity(0.04)`（与工具栏按钮同亮的微弱提亮），浅色仍用 controlBackgroundColor；面包屑与输入态仍是同一 `fieldChrome`（虚拟屏实测底色 54、工具栏 46、编辑态一致）。
+
+- 地址栏改原生玻璃：macOS 26 起直接对地址栏用 `glassEffect(.regular, in: RoundedRectangle(cornerRadius: 6))`，和工具栏按钮同一材质；macOS 14–25 退回之前的浅色底加 1px 描边（不再用 `controlBackgroundColor` 的深色黑框）。
+- 图标视图去掉缩略图外框：删掉 `IconItem` 里 `thumbView.layer.borderWidth`/`borderColor`/`cornerRadius`，文件夹与文件图标直接显示，和 Finder 一致。
+- 侧栏焦点不再乱跳：`navigate` 记下用户点的是不是文件夹树节点（`preferTree = node.folder`），`reveal()` 点树节点就留在树里；虚拟屏实测点「文件夹 → 启动磁盘 → 应用程序」后选中的是树里那一行（第 12 行），不再跳到「个人收藏 → 应用程序」（第 5 行）。

@@ -12,7 +12,6 @@ struct AddressBarView: View {
     @State private var completions: [String] = []
     @State private var completionIndex: Int = -1
     @FocusState private var focused: Bool
-    @Environment(\.colorScheme) private var colorScheme
 
     private var components: [(name: String, path: String)] {
         Self.breadcrumbs(for: browser.currentPath).map { (names.name($0.path), $0.path) }
@@ -86,22 +85,39 @@ struct AddressBarView: View {
         }
         .padding(.horizontal, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(fieldChrome())
+        .modifier(AddressFieldChrome())
     }
 
-    /// 面包屑和输入框共用一套底色与描边，两态切换时不出现色差。
-    /// 深色下工具栏是浅一档的玻璃材质，controlBackgroundColor 比它暗，
-    /// 会像一个黑框；改用和工具栏按钮相近的微弱提亮。
-    private func fieldChrome(error: Bool = false) -> some View {
-        let fill: Color = colorScheme == .dark
-            ? Color.white.opacity(0.04)
-            : Color(nsColor: .controlBackgroundColor)
-        return RoundedRectangle(cornerRadius: 5)
-            .fill(fill)
-            .overlay(
-                RoundedRectangle(cornerRadius: 5)
-                    .stroke(error ? Color.red : Color(nsColor: .separatorColor), lineWidth: 1)
-            )
+    /// 地址栏外框：macOS 26 起直接用系统的 Liquid Glass（和工具栏按钮同一材质），
+    /// 更早的系统退回浅色底 + 1px 描边。面包屑与输入框共用，切换时不出现色差。
+    private struct AddressFieldChrome: ViewModifier {
+        var error: Bool = false
+        @Environment(\.colorScheme) private var colorScheme
+
+        @ViewBuilder
+        func body(content: Content) -> some View {
+            if #available(macOS 26.0, *) {
+                content
+                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay {
+                        if error {
+                            RoundedRectangle(cornerRadius: 6).stroke(Color.red, lineWidth: 1)
+                        }
+                    }
+            } else {
+                let fill: Color = colorScheme == .dark
+                    ? Color.white.opacity(0.04)
+                    : Color(nsColor: .controlBackgroundColor)
+                content.background(
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill(fill)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5)
+                                .stroke(error ? Color.red : Color(nsColor: .separatorColor), lineWidth: 1)
+                        )
+                )
+            }
+        }
     }
 
     // MARK: - 输入框
@@ -134,7 +150,7 @@ struct AddressBarView: View {
             .padding(.horizontal, 6)
             .frame(height: 26)
             .textFieldStyle(.plain)
-            .background(fieldChrome(error: errorText != nil))
+            .modifier(AddressFieldChrome(error: errorText != nil))
             .popover(isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } }),
                      arrowEdge: .bottom) {
                 if let errorText { Label(errorText, systemImage: "exclamationmark.triangle").padding(8) }

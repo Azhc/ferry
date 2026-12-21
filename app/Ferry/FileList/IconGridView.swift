@@ -270,10 +270,6 @@ final class IconItem: NSCollectionViewItem, NSTextFieldDelegate {
         selection.translatesAutoresizingMaskIntoConstraints = false
         thumbView.imageScaling = .scaleProportionallyUpOrDown
         thumbView.translatesAutoresizingMaskIntoConstraints = false
-        thumbView.wantsLayer = true
-        thumbView.layer?.borderWidth = 1
-        thumbView.layer?.borderColor = NSColor.separatorColor.cgColor
-        thumbView.layer?.cornerRadius = 4
         nameLabel.alignment = .center
         nameLabel.font = .systemFont(ofSize: 11)
         nameLabel.lineBreakMode = .byTruncatingMiddle
